@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Home Assistant Panel
+Comment=Home Assistant full screen, with an Immich photo screensaver
+Exec=surface-rt-panel
+Icon=preferences-desktop-screensaver
+Categories=Utility;
+Keywords=home assistant;dashboard;kiosk;immich;photos;slideshow;
+Terminal=false

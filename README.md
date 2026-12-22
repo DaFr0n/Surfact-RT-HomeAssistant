@@ -1,0 +1,78 @@
+# Home Assistant photo panel
+
+Turns an old tablet or laptop into a Home Assistant wall panel. When nobody
+has touched it for a while, it shows a slideshow of an Immich album; one touch
+goes straight back to Home Assistant.
+
+Made for a Microsoft Surface RT running [Nura](https://nura.eco) (see
+[Surface-RT-Nura](https://github.com/DaFr0n/Surface-RT-Nura)), but it runs on
+any Alpine-based system with an X11 desktop.
+
+## What it does
+
+- **Home Assistant full screen.** Your dashboard, with no browser bars. The
+  login is remembered.
+- **Photo screensaver.** After 15 minutes untouched (you can change this), it
+  shows photos from one Immich album, shuffled, with a clock.
+- **One touch back.** Home Assistant stays loaded while the photos show, so it
+  comes back instantly. The wake-up touch is never passed to the dashboard,
+  so it can't switch something on by accident.
+- **Screen off overnight**, 23:00 to 07:00 by default. A touch wakes it,
+  and it turns off again a minute after the last touch.
+- **Light on old hardware.** Photos are downloaded once as screen-sized
+  previews and kept on the device. The slideshow costs very little and keeps
+  working if Immich is briefly offline. New photos in the album are picked up
+  every 6 hours.
+- **Starts at boot** without a login screen (optional).
+
+## Install
+
+Download the `.apk` from the [latest release](../../releases/latest), then:
+
+    sudo apk add --allow-untrusted surface-rt-panel-*.apk
+
+Restart once, so the start-at-boot switch can set itself up. Then open
+**Home Assistant Panel** from the application menu.
+
+## Set up
+
+The first start opens the settings:
+
+| Setting | What to enter |
+|---|---|
+| Home Assistant address | e.g. `http://192.168.1.20:8123`. Use the IP address if `homeassistant.local` doesn't load. |
+| Immich address | e.g. `http://192.168.1.10:2283` |
+| Immich API key | In Immich: your profile picture → **Account Settings** → **API Keys** → **New API Key**. It needs read access to albums and assets. |
+| Screensaver album | Press **Load albums** and pick one. Albums shared with you are listed too. |
+| Start at boot | Logs in automatically and opens the panel when the device starts. |
+
+Then log in to Home Assistant once on the panel. The on-screen keyboard
+appears in the login fields.
+
+Tip: a dedicated Home Assistant user for the panel, or a dashboard made for
+the screen size (1366×768 on the Surface RT), works best.
+
+## Using it
+
+- **Hold a finger on the slideshow for 2 seconds** to open the menu: back to
+  Home Assistant, reload Home Assistant, refresh photos now, settings, exit to
+  the desktop.
+- With a keyboard: **Ctrl+R** reloads Home Assistant, **Ctrl+P** starts the
+  photos, **Ctrl+,** opens settings, **Ctrl+Q** exits to the desktop.
+
+## How it works
+
+One Python program (GTK 4 and WebKitGTK) shows Home Assistant and the
+slideshow in the same window. Settings, including the Immich API key, are kept
+in `~/.config/surface-rt-panel/config.ini`, readable only by you. Cached photos
+are kept in `~/.cache/surface-rt-panel/photos`.
+
+"Start at boot" adds a desktop autostart entry. It also asks a small system
+service, `surface-rt-panel-autologin.path`, to set LightDM's automatic login
+for your account. The service only accepts requests from administrators (the
+`wheel` group) and only ever turns automatic login on or off for the user who
+asked.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

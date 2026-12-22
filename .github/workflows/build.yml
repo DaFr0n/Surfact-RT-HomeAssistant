@@ -1,0 +1,40 @@
+name: Build package
+
+# Builds the Alpine package (noarch: runs on any Alpine/postmarketOS/Nura
+# device, armv7 included) and publishes it as the latest release.
+on:
+  push:
+    branches: [main]
+    paths: ["package/**", ".github/workflows/build.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: alpine:edge
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          apk add -q alpine-sdk
+          abuild-keygen -a -n -q
+          cd package
+          # every build is a new release, so apk always sees an upgrade
+          sed -i "s/^pkgrel=.*/pkgrel=${{ github.run_number }}/" APKBUILD
+          abuild -F checksum
+          abuild -F -r -P "$GITHUB_WORKSPACE/out"
+          find "$GITHUB_WORKSPACE/out" -name '*.apk' -exec mv {} "$GITHUB_WORKSPACE/" \;
+          cd "$GITHUB_WORKSPACE" && sha256sum *.apk > SHA256SUMS && cat SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          make_latest: true
+          files: |
+            *.apk
+            SHA256SUMS

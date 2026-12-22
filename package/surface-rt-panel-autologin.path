@@ -1,0 +1,8 @@
+[Unit]
+Description=Home Assistant panel: start-at-boot requests
+
+[Path]
+PathModified=/run/surface-rt-panel/autologin
+
+[Install]
+WantedBy=paths.target
