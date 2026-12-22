@@ -20,11 +20,11 @@ xset s off s noblank 2>/dev/null
 # hide the mouse pointer on a touch screen; it comes back if a mouse moves
 command -v unclutter >/dev/null && unclutter --hide-on-touch --start-hidden --fork
 
-# keep the panel running: restart it if it ever crashes
+# keep the panel running: restart it if it ever crashes or is restarted
 while :; do
 	surface-rt-panel
-	[ $? -eq 0 ] && break   # "Switch to the desktop"
-	sleep 3
+	rc=$?
+	# "Switch to the desktop" (exit 0), if there is a desktop to switch to
+	[ $rc -eq 0 ] && command -v startxfce4 >/dev/null && exec startxfce4
+	[ $rc -eq 3 ] || sleep 3
 done
-
-command -v startxfce4 >/dev/null && exec startxfce4

@@ -1,0 +1,100 @@
+#!/bin/sh
+# surface-rt-panel-strip: turn a desktop install into a dedicated Home
+# Assistant panel by removing the desktop and the apps a panel doesn't use.
+#
+#   sudo surface-rt-panel-strip           dry run: shows what would go
+#   sudo surface-rt-panel-strip --apply   removes it
+#
+# Kept: the kernel and drivers, Wi-Fi (NetworkManager), Bluetooth, sound,
+# SSH, the display server, LightDM (it only starts the panel session, then
+# idles) and the panel. Removed: the XFCE desktop and its apps, tray applets,
+# the on-screen keyboard, browsers, themes and wallpapers.
+#
+# To get a desktop back later:  sudo apk add postmarketos-ui-xfce4
+set -eu
+
+APPLY=0
+[ "${1:-}" = --apply ] && APPLY=1
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+
+say() { printf '%s\n' "$*"; }
+installed() { apk info -e "$1" >/dev/null 2>&1; }
+
+# 1. Only strip once the tablet already boots into the panel by itself.
+conf=/etc/lightdm/lightdm.conf.d/60-surface-rt-panel-autologin.conf
+if ! grep -q '^autologin-session=surface-rt-panel' "$conf" 2>/dev/null; then
+	say "The panel doesn't start at boot yet, so this would leave nothing on screen."
+	say "Open the panel's Settings, turn on 'Start at boot', save, restart once,"
+	say "check that the panel comes up by itself, then run this again."
+	exit 1
+fi
+user=$(sed -n 's/^autologin-user=//p' "$conf")
+say "The panel starts at boot for user '$user'. Good."
+
+# 2. Keep what the panel needs, even if only the desktop pulled it in:
+#    marking it explicitly stops apk removing it with the desktop.
+keep=""
+for p in \
+	lightdm lightdm-gtk-greeter slick-greeter lightdm-mini-greeter \
+	xorg-server xinit xf86-input-libinput xf86-input-evdev xf86-video-modesetting \
+	mesa-dri-gallium mesa-grate \
+	networkmanager networkmanager-wifi networkmanager-cli networkmanager-tui wpa_supplicant \
+	bluez bluez-deprecated \
+	pipewire wireplumber pipewire-pulse pipewire-alsa pulseaudio pulseaudio-alsa alsa-utils alsa-ucm-conf \
+	gst-plugins-base gst-plugins-good gst-plugin-pipewire \
+	openssh openssh-server sudo-rs nano \
+	font-dejavu adwaita-icon-theme \
+	dbus systemd \
+	surface-rt-tweaks surface-rt-panel; do
+	installed "$p" && keep="$keep $p"
+done
+
+# 3. Remove: the desktop meta package, then desktop programs and apps.
+remove=""
+for p in postmarketos-ui-xfce4 \
+	firefox-esr epiphany badwolf \
+	blueman network-manager-applet onboard pavucontrol gnome-keyring \
+	xfce-polkit mousepad ristretto parole \
+	faenza-icon-theme greybird-themes nura-artwork-wallpapers font-twemoji \
+	zenity xfce4-screensaver lxqt-policykit; do
+	installed "$p" && remove="$remove $p"
+done
+for p in $(apk info 2>/dev/null | grep -E '^(xfce4-|xfdesktop|xfwm4|xfconf|thunar|tumbler|garcon|exo$|libxfce4|xfce-)' || true); do
+	case " $remove " in *" $p "*) ;; *) remove="$remove $p" ;; esac
+done
+
+say ""
+say "Keeping (marked as wanted):$keep"
+say ""
+if [ -z "$remove" ]; then
+	say "Nothing to remove: already stripped."
+	exit 0
+fi
+
+# Marking packages as wanted changes nothing on disk (only the list in
+# /etc/apk/world), and the dry run needs it to show the true result.
+# shellcheck disable=SC2086
+apk add -q $keep
+
+before=$(df -m / | awk 'NR==2{print $3}')
+if [ "$APPLY" = 0 ]; then
+	say "DRY RUN. These would be removed, with everything only they needed:"
+	# shellcheck disable=SC2086
+	apk del -s $remove 2>&1 | sed -n 's/^.*Purging \([^ ]*\).*/  \1/p' | sort | tr '\n' ' ' | fold -s -w 100
+	say ""
+	say ""
+	# shellcheck disable=SC2086
+	apk del -s $remove 2>&1 | tail -1
+	say ""
+	say "Nothing was removed. To do it:  sudo surface-rt-panel-strip --apply"
+	exit 0
+fi
+
+say "Removing the desktop and apps..."
+# shellcheck disable=SC2086
+apk del $remove
+after=$(df -m / | awk 'NR==2{print $3}')
+say ""
+say "Done: about $((before - after)) MB freed. Restart to run with the lighter system:"
+say "  sudo reboot"
+say "To get a desktop back later:  sudo apk add postmarketos-ui-xfce4"

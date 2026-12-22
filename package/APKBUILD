@@ -1,5 +1,5 @@
 pkgname=surface-rt-panel
-pkgver=10
+pkgver=11
 pkgrel=0
 pkgdesc="Home Assistant wall panel with an Immich photo screensaver"
 url="https://github.com/DaFr0n/Surface-RT-Nura"
@@ -11,6 +11,7 @@ source="
 	surface-rt-panel
 	surface-rt-panel.desktop
 	surface-rt-panel-bench
+	surface-rt-panel-strip
 	surface-rt-panel-session
 	surface-rt-panel.xsession
 	surface-rt-panel-autologin
@@ -22,6 +23,7 @@ source="
 package() {
 	install -Dm755 "$srcdir"/surface-rt-panel "$pkgdir"/usr/bin/surface-rt-panel
 	install -Dm755 "$srcdir"/surface-rt-panel-bench "$pkgdir"/usr/bin/surface-rt-panel-bench
+	install -Dm755 "$srcdir"/surface-rt-panel-strip "$pkgdir"/usr/bin/surface-rt-panel-strip
 	install -Dm644 "$srcdir"/surface-rt-panel.desktop \
 		"$pkgdir"/usr/share/applications/surface-rt-panel.desktop
 
