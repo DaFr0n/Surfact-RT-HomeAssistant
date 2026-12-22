@@ -1,5 +1,5 @@
 pkgname=surface-rt-panel
-pkgver=20
+pkgver=21
 pkgrel=0
 pkgdesc="Home Assistant wall panel with an Immich photo screensaver"
 url="https://github.com/DaFr0n/Surfact-RT-HomeAssistant"
@@ -7,7 +7,7 @@ arch="noarch"
 license="MIT"
 options="!check"
 subpackages="$pkgname-image:_image:noarch"
-depends="python3 py3-gobject3 gtk4.0 xset unclutter-xfixes tigervnc-client libxscrnsaver tzdata xterm"
+depends="python3 py3-gobject3 gtk4.0 xset unclutter-xfixes tigervnc-client libxscrnsaver tzdata xterm ttyd"
 # tablet mode (Home Assistant drawn on the device) also needs: webkit2gtk-6.0
 source="
 	surface-rt-panel

@@ -116,6 +116,16 @@ the screen size (1366×768 on the Surface RT), works best.
   Bluetooth). Anyone at the panel could use it; `sudo` still asks for the
   password.
 
+## Terminal in the browser
+
+**Terminal on this page** (settings page, off by default) runs a real
+terminal in your browser ([ttyd](https://github.com/tsl0922/ttyd)), logged in
+as the panel's user. When on, the settings page shows its link (port 8781)
+and its own password: random and long, because a 6-digit PIN is too easy to
+guess for a shell. It's plain HTTP, so use it on your home network only;
+`sudo` still asks for the login password. The settings page locks for a
+minute after 5 wrong PINs.
+
 ## CPU speed (Surface RT)
 
 On a Surface RT with Surface-RT-Nura's packages, Settings and the settings
