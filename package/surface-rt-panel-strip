@@ -49,7 +49,9 @@ for p in \
 	agetty shadow util-linux procps-ng iproute2 wireless-regdb \
 	nftables postmarketos-base-nftables postmarketos-config-nftables \
 	postmarketos-config-nftables-networkmanager openssh-nftrules \
-	postmarketos-base-ui \
+	postmarketos-base-ui postmarketos-base-ui-networkmanager \
+	postmarketos-base-ui-audio postmarketos-base-ui-audio-backend-pulseaudio \
+	postmarketos-base-ui-audio-backend-pipewire \
 	surface-rt-tweaks surface-rt-panel; do
 	installed "$p" && keep="$keep $p"
 done
