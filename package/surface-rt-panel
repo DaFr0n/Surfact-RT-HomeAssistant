@@ -668,6 +668,10 @@ class App(Gtk.Application):
         win = self.get_active_window()
         if win:
             return win.present()
+        # No animations: GTK's switch is also what WebKitGTK reports to web
+        # pages as "prefers-reduced-motion", so Home Assistant skips its ripples
+        # and transitions too. Every animated frame is drawn by the CPU here.
+        Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
         prov = Gtk.CssProvider()
         prov.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
