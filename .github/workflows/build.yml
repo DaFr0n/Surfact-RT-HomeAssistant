@@ -23,7 +23,8 @@ jobs:
           apk add -q alpine-sdk
           abuild-keygen -a -n -q
           # trust our own key, or abuild can't index what it just signed
-          . "$HOME/.abuild/abuild.conf"; echo "key: $PACKAGER_PRIVKEY"
+          for c in "$HOME" /root; do [ -f "$c/.abuild/abuild.conf" ] && . "$c/.abuild/abuild.conf"; done
+          echo "key: $PACKAGER_PRIVKEY"
           cp "$PACKAGER_PRIVKEY.pub" /etc/apk/keys/
           cd package
           # every build is a new release, so apk always sees an upgrade
