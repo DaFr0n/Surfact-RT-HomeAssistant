@@ -56,6 +56,31 @@ The lean session has no on-screen keyboard, but it remembers the login.
 Tip: a dedicated Home Assistant user for the panel, or a dashboard made for
 the screen size (1366×768 on the Surface RT), works best.
 
+## Settings from your phone or PC
+
+The panel also serves its settings as a web page on your network. The
+address and PIN are shown in the panel's menu and Settings screen, for
+example `http://192.168.4.50:8780`. Log in as user `panel` with the PIN as
+the password. The page can change every setting, and has buttons to reload
+Home Assistant, show the photos and refresh them. The Immich API key is never
+shown; leave its field empty to keep the current one.
+
+The settings are also a plain file, `~/.config/surface-rt-panel/config.ini`,
+which you can edit over SSH (`nano`), then restart the panel with
+`pkill -f /usr/bin/surface-rt-panel`.
+
+## A dedicated panel: strip the desktop
+
+Once the panel starts at boot by itself, the desktop is only taking memory
+and storage. This removes it and the apps a panel doesn't use, and keeps
+Wi-Fi, Bluetooth, sound, SSH and the panel:
+
+    sudo surface-rt-panel-strip           # dry run: lists what would go
+    sudo surface-rt-panel-strip --apply   # does it
+
+Without a desktop, the menu's last item becomes **Restart the panel**. To get
+the desktop back: `sudo apk add postmarketos-ui-xfce4`.
+
 ## Using it
 
 - **Hold a finger still on the dashboard for 3 seconds** (or on the slideshow

@@ -24,8 +24,13 @@ import configparser
 import datetime
 import json
 import os
+import base64
+import html
+import http.server
 import random
+import secrets
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -70,7 +75,13 @@ DEFAULTS = {
     "night": "yes",
     "night_off": "23:00",
     "night_on": "07:00",
+    "web": "yes",          # settings page on the network
+    "web_port": "8780",
+    "web_pin": "",         # made at first start; shown in Settings and the menu
 }
+
+HAS_DESKTOP = bool(GLib.find_program_in_path("startxfce4"))
+FIRST_RUN = not os.path.exists(CONFIG)
 
 CSS = b"""
 .slideshow, .slideshow picture { background: black; }
@@ -505,14 +516,32 @@ class Panel(Gtk.ApplicationWindow):
                           ("Reload Home Assistant", lambda: (self.load_ha(), self.show_ha())),
                           ("Refresh photos now", self.start_sync),
                           ("Settings", self.open_settings),
-                          ("Switch to the desktop" if IN_PANEL_SESSION else "Exit to desktop",
-                           self.get_application().quit)):
+                          self.leave_item()):
             b = Gtk.Button(label=label, css_classes=["bigbutton"])
             b.connect("clicked", lambda _b, cb=cb: (win.destroy(), cb()))
             box.append(b)
+        addr = self.web_address()
+        if addr:
+            box.append(Gtk.Label(label="Settings from your phone or PC:\n" + addr,
+                                 justify=Gtk.Justification.CENTER, selectable=True))
         win.set_child(box)
         self.track(win)
         win.present()
+
+    def leave_item(self):
+        app = self.get_application()
+        if not IN_PANEL_SESSION:
+            return ("Exit to desktop", app.quit)
+        if HAS_DESKTOP:
+            return ("Switch to the desktop", app.quit)
+        # no desktop installed: exit code 3 makes the session start us again
+        return ("Restart the panel", lambda: (setattr(app, "exit_code", 3), app.quit()))
+
+    def web_address(self):
+        if self.cfg.get("web") != "yes":
+            return None
+        return "http://%s:%s  (PIN %s)" % (local_ip(), self.cfg.get("web_port", "8780"),
+                                          self.cfg.get("web_pin", ""))
 
     def open_settings(self):
         win = Settings(self)
@@ -521,7 +550,9 @@ class Panel(Gtk.ApplicationWindow):
 
     def apply_settings(self, values):
         old = dict(self.cfg)
-        save_config(values)
+        merged = dict(old)
+        merged.update(values)
+        save_config(merged)
         self.cfg = load_config()
         if old.get("ha_url") != self.cfg["ha_url"]:
             self.load_ha()
@@ -585,9 +616,14 @@ class Settings(Gtk.Window):
                                                            halign=Gtk.Align.START))
         self.off = add("Screen off from", entry("night_off"))
         self.on = add("Screen on from", entry("night_on"))
-        first_run = not os.path.exists(CONFIG)
-        self.boot = add("Start at boot (no login)", Gtk.Switch(active=first_run or os.path.exists(AUTOLOGIN_CONF),
+        self.boot = add("Start at boot (no login)", Gtk.Switch(active=FIRST_RUN or os.path.exists(AUTOLOGIN_CONF),
                                                                halign=Gtk.Align.START))
+
+        addr = panel.web_address()
+        if addr:
+            grid.attach(Gtk.Label(label="Settings page: " + addr, xalign=0, selectable=True),
+                        0, row, 2, 1)
+            row += 1
 
         btns = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         cancel = Gtk.Button(label="Cancel")
@@ -660,6 +696,166 @@ def set_boot(on):
         log("can't change automatic login:", e)
 
 
+def local_ip():
+    """This device's address on the network (no traffic is sent)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+            so.connect(("192.0.2.1", 9))
+            return so.getsockname()[0]
+    except OSError:
+        return "this-device"
+
+
+WEB_FIELDS = [  # key, label, kind
+    ("ha_url", "Home Assistant address", "text"),
+    ("immich_url", "Immich address", "text"),
+    ("immich_key", "Immich API key (leave empty to keep the current one)", "secret"),
+    ("album_id", "Screensaver album", "album"),
+    ("idle_minutes", "Photos after (minutes untouched)", "number"),
+    ("photo_seconds", "Seconds per photo", "number"),
+    ("night", "Screen off at night", "check"),
+    ("night_off", "Screen off from (HH:MM)", "text"),
+    ("night_on", "Screen on from (HH:MM)", "text"),
+]
+
+WEB_PAGE = """<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Panel settings</title><style>
+body{font:16px system-ui,sans-serif;max-width:560px;margin:0 auto;padding:16px;background:#f4f4f4;color:#222}
+h1{font-size:22px} label{display:block;margin:14px 0 4px;font-weight:600}
+input,select{width:100%%;box-sizing:border-box;padding:10px;font-size:16px;border:1px solid #bbb;border-radius:6px}
+input[type=checkbox]{width:auto;transform:scale(1.4);margin-right:8px}
+button{margin:18px 8px 0 0;padding:12px 18px;font-size:16px;border:0;border-radius:6px;background:#03a9f4;color:#fff}
+button.alt{background:#777} .msg{background:#dff0d8;padding:10px;border-radius:6px} .err{background:#f2dede}
+</style></head><body><h1>Home Assistant panel</h1>%(msg)s
+<form method=post action="/save">%(fields)s
+<button>Save</button></form>
+<form method=post action="/action" style="display:inline"><button class=alt name=do value=reload>Reload Home Assistant</button>
+<button class=alt name=do value=photos>Show photos now</button><button class=alt name=do value=sync>Refresh photos</button></form>
+</body></html>"""
+
+
+class WebSettings(http.server.BaseHTTPRequestHandler):
+    """The panel's settings as a web page, protected by the PIN."""
+    panel = None
+    server_version = "surface-rt-panel"
+
+    def log_message(self, *a):
+        pass
+
+    def _auth(self):
+        pin = self.panel.cfg.get("web_pin", "")
+        got = self.headers.get("Authorization", "")
+        want = "Basic " + base64.b64encode(("panel:" + pin).encode()).decode()
+        if pin and secrets.compare_digest(got, want):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Panel: user panel, password = the PIN"')
+        self.end_headers()
+        return False
+
+    def _page(self, msg="", err=False):
+        cfg = self.panel.cfg
+        albums = []
+        if cfg.get("immich_url") and cfg.get("immich_key"):
+            try:
+                albums = Immich(cfg["immich_url"], cfg["immich_key"]).albums()
+            except Exception as e:  # shown instead of the list
+                msg, err = msg or "Couldn't load Immich albums: %s" % e, True
+        out = []
+        for key, label, kind in WEB_FIELDS:
+            v = html.escape(cfg.get(key, ""))
+            if kind == "check":
+                out.append('<label><input type=checkbox name=%s value=yes%s>%s</label>' % (
+                    key, " checked" if cfg.get(key) == "yes" else "", label))
+                continue
+            out.append("<label>%s</label>" % label)
+            if kind == "album":
+                opts = "".join('<option value="%s"%s>%s (%d)</option>' % (
+                    html.escape(i), " selected" if i == cfg.get(key) else "", html.escape(n), c)
+                    for i, n, c in albums)
+                if not albums:
+                    opts = '<option value="%s">%s</option>' % (v, html.escape(cfg.get("album_name", "")) or "(save the Immich address and key first)")
+                out.append("<select name=%s>%s</select>" % (key, opts))
+            elif kind == "secret":
+                out.append("<input type=password name=%s autocomplete=off>" % key)
+            else:
+                out.append('<input name=%s value="%s"%s>' % (
+                    key, v, " inputmode=numeric" if kind == "number" else ""))
+        m = '<p class="msg%s">%s</p>' % (" err" if err else "", html.escape(msg)) if msg else ""
+        body = (WEB_PAGE % {"msg": m, "fields": "".join(out)}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        self._albums = albums
+
+    def _form(self):
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        return urllib.parse.parse_qs(self.rfile.read(min(n, 65536)).decode(), keep_blank_values=True)
+
+    def do_GET(self):
+        if self._auth():
+            self._page()
+
+    def do_POST(self):
+        if not self._auth():
+            return
+        form = self._form()
+        get = lambda k: (form.get(k) or [""])[0].strip()
+        if self.path == "/action":
+            do = get("do")
+            fn = {"reload": lambda: (self.panel.load_ha(), self.panel.show_ha()),
+                  "photos": self.panel.show_photos, "sync": self.panel.start_sync}.get(do)
+            if fn:
+                GLib.idle_add(lambda: (fn(), False)[1])
+            return self._page("Done.")
+        values = {}
+        for key, _label, kind in WEB_FIELDS:
+            v = get(key)
+            if kind == "check":
+                values[key] = "yes" if v == "yes" else "no"
+            elif kind == "secret":
+                if v:
+                    values[key] = v
+            elif kind == "number":
+                if v.isdigit() and int(v) > 0:
+                    values[key] = v
+            elif kind == "album":
+                if v:
+                    values[key] = v
+                    try:
+                        cfg = dict(self.panel.cfg, **values)
+                        names = {i: n for i, n, _c in Immich(cfg["immich_url"], cfg["immich_key"]).albums()}
+                        values["album_name"] = names.get(v, "")
+                    except Exception:
+                        pass
+            else:
+                values[key] = v
+        if not values.get("ha_url"):
+            values.pop("ha_url", None)
+        done = threading.Event()
+        GLib.idle_add(lambda: (self.panel.apply_settings(values), done.set(), False)[2])
+        done.wait(5)
+        self._page("Saved. The panel is using the new settings.")
+
+
+def start_web(panel):
+    if panel.cfg.get("web") != "yes":
+        return
+    if not panel.cfg.get("web_pin"):
+        panel.apply_settings({"web_pin": "%06d" % secrets.randbelow(10 ** 6)})
+    WebSettings.panel = panel
+    try:
+        srv = http.server.ThreadingHTTPServer(("", int(panel.cfg.get("web_port", "8780"))), WebSettings)
+    except (OSError, ValueError) as e:
+        log("settings page not started:", e)
+        return
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    log("settings page on port", panel.cfg.get("web_port", "8780"))
+
+
 class App(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID)
@@ -676,7 +872,9 @@ class App(Gtk.Application):
         prov.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        Panel(self).present()
+        panel = Panel(self)
+        panel.present()
+        start_web(panel)
 
     def do_shutdown(self):
         # back on the desktop: let XFCE manage the screen again
@@ -692,4 +890,7 @@ class App(Gtk.Application):
 
 
 if __name__ == "__main__":
-    raise SystemExit(App().run(None))
+    app = App()
+    app.exit_code = 0
+    rc = app.run(None)
+    raise SystemExit(app.exit_code or rc)
