@@ -1,0 +1,6 @@
+[Unit]
+Description=Home Assistant panel: set automatic login
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/surface-rt-panel-autologin

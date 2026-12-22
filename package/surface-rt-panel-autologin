@@ -1,0 +1,28 @@
+#!/bin/sh
+# Root side of "Start at boot" in the Home Assistant panel's settings.
+# The panel writes "on" or "off" to /run/surface-rt-panel/autologin (only
+# users in the wheel group can); surface-rt-panel-autologin.path runs this.
+# "on" makes LightDM log the file's owner in without a password.
+set -u
+REQ=/run/surface-rt-panel/autologin
+CONF=/etc/lightdm/lightdm.conf.d/60-surface-rt-panel-autologin.conf
+[ -f "$REQ" ] || exit 0
+uid=$(stat -c %u "$REQ")
+mode=$(head -c 4 "$REQ" | tr -cd 'a-z')
+rm -f "$REQ"
+user=$(getent passwd "$uid" | cut -d: -f1)
+[ -n "$user" ] && [ "$uid" -ne 0 ] || exit 0
+
+case $mode in
+on)
+	[ -d /etc/lightdm ] || { echo "no LightDM: automatic login not set" >&2; exit 0; }
+	mkdir -p "${CONF%/*}"
+	printf '# written by surface-rt-panel ("Start at boot")\n[Seat:*]\nautologin-user=%s\nautologin-user-timeout=0\n' \
+		"$user" > "$CONF"
+	# LightDM's PAM setup may only allow members of "autologin"
+	getent group autologin >/dev/null && addgroup "$user" autologin 2>/dev/null
+	echo "automatic login on for $user" ;;
+off)
+	rm -f "$CONF"
+	echo "automatic login off" ;;
+esac

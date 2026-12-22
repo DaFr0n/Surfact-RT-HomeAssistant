@@ -1,0 +1,647 @@
+#!/usr/bin/python3
+"""surface-rt-panel: Home Assistant wall panel with an Immich photo screensaver.
+
+Shows a Home Assistant dashboard full screen. After a while untouched it
+switches to a slideshow of one Immich album; one touch goes straight back
+to Home Assistant (which stays loaded, so nothing reloads, and the touch
+itself is not passed on to the dashboard). Overnight the screen is turned
+off; a touch wakes it.
+
+Photos are downloaded once as screen-sized previews and cached, so the
+slideshow is cheap for the Tegra 3 and keeps working if Immich is away.
+
+Settings: long-press the slideshow for 2 seconds (or Ctrl+, with a keyboard)
+and choose Settings. They are kept in ~/.config/surface-rt-panel/config.ini.
+Keyboard: Ctrl+R reload Home Assistant, Ctrl+P start the slideshow,
+Ctrl+Q exit to the desktop.
+"""
+import configparser
+import datetime
+import json
+import os
+import random
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+# software rendering is all this GPU offers the desktop; set before GTK loads
+os.environ.setdefault("GSK_RENDERER", "cairo")
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("WebKit", "6.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, WebKit  # noqa: E402
+
+APP_ID = "eco.nura.SurfaceRtPanel"
+CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), "surface-rt-panel")
+CONFIG = os.path.join(CONFIG_DIR, "config.ini")
+DATA_DIR = os.path.join(GLib.get_user_data_dir(), "surface-rt-panel")
+CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), "surface-rt-panel")
+PHOTOS = os.path.join(CACHE_DIR, "photos")
+AUTOSTART = os.path.join(GLib.get_user_config_dir(), "autostart", "surface-rt-panel.desktop")
+AUTOLOGIN_REQ = "/run/surface-rt-panel/autologin"
+DEBUG = bool(os.environ.get("SURFACE_RT_PANEL_DEBUG"))
+
+DEFAULTS = {
+    "ha_url": "http://homeassistant.local:8123",
+    "immich_url": "",
+    "immich_key": "",
+    "album_id": "",
+    "album_name": "",
+    "idle_minutes": "15",
+    "photo_seconds": "20",
+    "night": "yes",
+    "night_off": "23:00",
+    "night_on": "07:00",
+}
+
+CSS = b"""
+.slideshow, .slideshow picture { background: black; }
+.clock { color: white; font-size: 32px; font-weight: bold;
+         text-shadow: 0 0 6px black; margin: 18px 24px; }
+.message { color: #ccc; font-size: 20px; }
+.bigbutton { font-size: 24px; padding: 18px 32px; }
+"""
+
+
+def log(*a):
+    print("surface-rt-panel:", *a, flush=True)
+
+
+def load_config():
+    cp = configparser.ConfigParser()
+    cp["panel"] = DEFAULTS
+    cp.read(CONFIG)
+    return cp["panel"]
+
+
+def save_config(values):
+    cp = configparser.ConfigParser()
+    cp["panel"] = values
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    fd = os.open(CONFIG + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        cp.write(f)
+    os.replace(CONFIG + ".new", CONFIG)  # holds the Immich API key: 0600
+
+
+def hhmm(s, fallback):
+    try:
+        h, m = s.strip().split(":")
+        return datetime.time(int(h), int(m))
+    except (ValueError, AttributeError):
+        return fallback
+
+
+def is_night(cfg):
+    if cfg.get("night", "yes") != "yes":
+        return False
+    off = hhmm(cfg.get("night_off"), datetime.time(23, 0))
+    on = hhmm(cfg.get("night_on"), datetime.time(7, 0))
+    now = datetime.datetime.now().time()
+    return (now >= off or now < on) if off > on else (off <= now < on)
+
+
+def xset(*args):
+    try:
+        subprocess.run(["xset", *args], check=False, timeout=5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+# --- Immich ------------------------------------------------------------------
+
+class Immich:
+    def __init__(self, url, key):
+        self.url = url.rstrip("/")
+        self.key = key
+
+    def _req(self, path, body=None, raw=False):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, headers={
+            "x-api-key": self.key, "Accept": "application/json" if not raw else "*/*"})
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.read() if raw else json.loads(r.read())
+
+    def albums(self):
+        seen, out = set(), []
+        for q in ("", "?shared=true"):
+            for a in self._req("/api/albums" + q):
+                if a["id"] not in seen:
+                    seen.add(a["id"])
+                    out.append((a["id"], a.get("albumName") or "(untitled)", a.get("assetCount", 0)))
+        return sorted(out, key=lambda a: a[1].lower())
+
+    def album_images(self, album_id):
+        ids, page = [], 1
+        try:
+            while page:
+                r = self._req("/api/search/metadata", {
+                    "albumIds": [album_id], "type": "IMAGE", "page": page, "size": 250})
+                ids += [a["id"] for a in r["assets"]["items"]]
+                nxt = r["assets"].get("nextPage")
+                page = int(nxt) if nxt else 0
+            return ids
+        except urllib.error.HTTPError as e:
+            if e.code not in (400, 404):
+                raise
+        # older servers: the album lists its assets itself
+        a = self._req("/api/albums/" + urllib.parse.quote(album_id))
+        return [x["id"] for x in a.get("assets", []) if x.get("type") == "IMAGE"]
+
+    def preview(self, asset_id):
+        return self._req("/api/assets/%s/thumbnail?size=preview" % urllib.parse.quote(asset_id), raw=True)
+
+
+def sync_photos(cfg, done):
+    """Download new previews, drop removed ones. Runs in a thread."""
+    try:
+        if not (cfg["immich_url"] and cfg["immich_key"] and cfg["album_id"]):
+            return GLib.idle_add(done, "Choose an Immich album in Settings", True)
+        im = Immich(cfg["immich_url"], cfg["immich_key"])
+        ids = im.album_images(cfg["album_id"])
+        os.makedirs(PHOTOS, exist_ok=True)
+        have = {f[:-4] for f in os.listdir(PHOTOS) if f.endswith(".img")}
+        for i in have - set(ids):
+            os.unlink(os.path.join(PHOTOS, i + ".img"))
+        for n, i in enumerate(sorted(set(ids) - have)):
+            data = im.preview(i)
+            tmp = os.path.join(PHOTOS, i + ".tmp")
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, os.path.join(PHOTOS, i + ".img"))
+            if n % 20 == 19:
+                GLib.idle_add(done, None, False)  # use what's here already
+        log("photos in sync:", len(ids))
+        GLib.idle_add(done, None if ids else "The Immich album has no photos", True)
+    except Exception as e:  # network, auth, server: keep the cache, retry later
+        log("photo sync failed:", e)
+        GLib.idle_add(done, "Can't reach Immich (%s)" % e.__class__.__name__, True)
+
+
+# --- main window -------------------------------------------------------------
+
+class Panel(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Home Assistant")
+        self.cfg = load_config()
+        self.state = "ha"          # ha | photos | off
+        self.last_activity = time.monotonic()
+        self.press_at = None
+        self.photos, self.photo_i, self.photo_timer = [], 0, 0
+        self.syncing, self.sync_msg = False, None
+        self.night_reloaded = False
+        self.dialogs = []          # menu or settings open: no screensaver
+
+        os.makedirs(DATA_DIR, exist_ok=True)
+        session = WebKit.NetworkSession.new(DATA_DIR, os.path.join(CACHE_DIR, "web"))
+        session.get_cookie_manager().set_persistent_storage(
+            os.path.join(DATA_DIR, "cookies.sqlite"), WebKit.CookiePersistentStorage.SQLITE)
+        self.web = WebKit.WebView(network_session=session)
+        s = self.web.get_settings()
+        s.set_hardware_acceleration_policy(WebKit.HardwareAccelerationPolicy.NEVER)
+        s.set_enable_developer_extras(False)
+        self.web.connect("load-failed", self.on_load_failed)
+
+        # slideshow: two pictures cross-fading, with a clock
+        self.pics = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
+                              transition_duration=1000)
+        self.pic_a, self.pic_b = (Gtk.Picture(content_fit=Gtk.ContentFit.CONTAIN, can_shrink=True)
+                                  for _ in range(2))
+        self.pics.add_named(self.pic_a, "a")
+        self.pics.add_named(self.pic_b, "b")
+        self.message = Gtk.Label(css_classes=["message"], wrap=True)
+        self.pics.add_named(self.message, "msg")
+        self.clock = Gtk.Label(css_classes=["clock"], halign=Gtk.Align.END, valign=Gtk.Align.END)
+        show = Gtk.Overlay(css_classes=["slideshow"])
+        show.set_child(self.pics)
+        show.add_overlay(self.clock)
+
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
+                               transition_duration=600)
+        self.stack.add_named(self.web, "ha")
+        self.stack.add_named(show, "photos")
+        self.set_child(self.stack)
+
+        # see input first (capture phase), without taking it from the page
+        cap = Gtk.PropagationPhase.CAPTURE
+        click = Gtk.GestureClick(button=0, propagation_phase=cap)
+        click.connect("pressed", self.on_press)
+        click.connect("released", self.on_release)
+        motion = Gtk.EventControllerMotion(propagation_phase=cap)
+        motion.connect("motion", self.on_motion)
+        keys = Gtk.EventControllerKey(propagation_phase=cap)
+        keys.connect("key-pressed", self.activity)
+        scroll = Gtk.EventControllerScroll(propagation_phase=cap,
+                                           flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+        scroll.connect("scroll", self.activity)
+        for c in (click, motion, keys, scroll):
+            self.add_controller(c)
+
+        for accel, name, cb in (("<Control>q", "quit", lambda *a: app.quit()),
+                                ("<Control>r", "reload", lambda *a: self.load_ha()),
+                                ("<Control>p", "photos", lambda *a: self.show_photos()),
+                                ("<Control>comma", "settings", lambda *a: self.open_settings())):
+            act = Gio.SimpleAction.new(name, None)
+            act.connect("activate", cb)
+            app.add_action(act)
+            app.set_accels_for_action("app." + name, [accel])
+
+        self.keep_screen_on()
+        self.load_ha()
+        self.fullscreen()
+        GLib.timeout_add_seconds(10, self.tick)
+        GLib.timeout_add_seconds(6 * 3600, self.start_sync)
+        self.start_sync()
+        if not os.path.exists(CONFIG):
+            GLib.idle_add(self.open_settings)
+
+    # screen and power --------------------------------------------------------
+    def keep_screen_on(self):
+        # no X screensaver or automatic DPMS while the panel runs; the panel
+        # turns the screen off itself at night
+        xset("s", "off")
+        xset("s", "noblank")
+        xset("dpms", "0", "0", "0")
+        xset("+dpms")
+        try:
+            subprocess.run(["xfconf-query", "-c", "xfce4-power-manager", "-n", "-t", "bool",
+                            "-p", "/xfce4-power-manager/presentation-mode", "-s", "true"],
+                           timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def screen_off(self):
+        log("screen off")
+        self.state = "off"
+        self.stop_photos()
+        self.stack.set_visible_child_name("photos")
+        if not self.night_reloaded:  # a fresh dashboard every day, unseen
+            self.night_reloaded = True
+            self.load_ha()
+        xset("dpms", "force", "off")
+
+    def screen_on(self):
+        xset("dpms", "force", "on")
+        self.keep_screen_on()
+
+    # Home Assistant ----------------------------------------------------------
+    def load_ha(self):
+        self.web.load_uri(self.cfg["ha_url"])
+
+    def on_load_failed(self, web, event, uri, error):
+        log("Home Assistant didn't load:", error.message)
+        GLib.timeout_add_seconds(30, lambda: (self.load_ha(), False)[1])
+        return False  # WebKit shows its error page meanwhile
+
+    def show_ha(self):
+        self.state = "ha"
+        self.stop_photos()
+        self.stack.set_visible_child_name("ha")
+        self.web.grab_focus()
+
+    # input -------------------------------------------------------------------
+    def activity(self, *_):
+        self.last_activity = time.monotonic()
+        return False  # never consume: Home Assistant gets its input as usual
+
+    def on_motion(self, ctl, x, y):
+        # pointer "motion" also comes from the page under it changing: only
+        # count a real move
+        if getattr(self, "_last_xy", None) != (int(x), int(y)):
+            self._last_xy = (int(x), int(y))
+            self.activity()
+
+    def on_press(self, gesture, n, x, y):
+        self.activity()
+        self.press_at = time.monotonic()
+        if DEBUG:
+            log("press", self.state)
+
+    def on_release(self, gesture, n, x, y):
+        self.activity()
+        if self.press_at is None:
+            return
+        held = time.monotonic() - self.press_at
+        self.press_at = None
+        # Home Assistant is hidden while the photos or the dark screen show,
+        # so these taps reach only the slideshow, never the dashboard
+        if self.state == "off":
+            self.screen_on()
+            self.show_ha()
+        elif self.state == "photos":
+            if held >= 2:
+                self.open_menu()
+            else:
+                self.show_ha()
+
+    def track(self, win):
+        """Count a dialog's input as activity while it is open."""
+        self.dialogs.append(win)
+        for c, sig in ((Gtk.GestureClick(button=0), "pressed"), (Gtk.EventControllerKey(), "key-pressed"),
+                       (Gtk.EventControllerMotion(), "motion")):
+            c.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            c.connect(sig, self.activity)
+            win.add_controller(c)
+        self.last_activity = time.monotonic()
+
+    def tick(self):
+        self.dialogs = [w for w in self.dialogs if w.get_visible()]
+        if self.dialogs:
+            self.last_activity = time.monotonic()
+        idle = time.monotonic() - self.last_activity
+        night = is_night(self.cfg)
+        if DEBUG:
+            log("tick", self.state, "idle %.0f" % idle, "night", night, "dialogs", len(self.dialogs))
+        if night and self.state != "off" and idle >= 60:
+            self.screen_off()
+        elif not night and self.state == "off":
+            self.night_reloaded = False
+            self.screen_on()
+            self.show_photos()  # morning: photos until someone touches it
+        elif (not night and self.state == "ha"
+              and idle >= 60 * max(1, int(self.cfg.get("idle_minutes", "15") or 15))):
+            self.show_photos()
+        if self.state == "photos":
+            self.clock.set_label(datetime.datetime.now().strftime("%H:%M"))
+        return True
+
+    # slideshow ---------------------------------------------------------------
+    def start_sync(self):
+        if not self.syncing:
+            self.syncing = True
+            threading.Thread(target=sync_photos, args=(dict(self.cfg),
+                             self.sync_done), daemon=True).start()
+        return True
+
+    def sync_done(self, msg, final):
+        self.sync_msg = msg
+        if final:
+            self.syncing = False
+        self.refresh_photo_list()
+        if self.state == "photos" and self.pics.get_visible_child_name() == "msg":
+            self.next_photo()
+        return False
+
+    def refresh_photo_list(self):
+        try:
+            files = [os.path.join(PHOTOS, f) for f in os.listdir(PHOTOS) if f.endswith(".img")]
+        except FileNotFoundError:
+            files = []
+        if set(files) != set(self.photos):
+            random.shuffle(files)
+            self.photos, self.photo_i = files, 0
+
+    def show_photos(self):
+        self.state = "photos"
+        self.set_focus(None)
+        self.clock.set_label(datetime.datetime.now().strftime("%H:%M"))
+        self.stack.set_visible_child_name("photos")
+        self.refresh_photo_list()
+        self.next_photo()
+        if not self.photo_timer:
+            secs = max(5, int(self.cfg.get("photo_seconds", "20") or 20))
+            self.photo_timer = GLib.timeout_add_seconds(secs, self.next_photo)
+
+    def stop_photos(self):
+        if self.photo_timer:
+            GLib.source_remove(self.photo_timer)
+            self.photo_timer = 0
+
+    def next_photo(self):
+        if self.state != "photos":
+            return False
+        if not self.photos:
+            self.message.set_label(self.sync_msg or "Loading photos from Immich…")
+            self.pics.set_visible_child_name("msg")
+            return True
+        path = self.photos[self.photo_i % len(self.photos)]
+        self.photo_i += 1
+        if self.photo_i >= len(self.photos):
+            random.shuffle(self.photos)
+            self.photo_i = 0
+        w, h = max(self.get_width(), 640), max(self.get_height(), 480)
+        threading.Thread(target=self._decode, args=(path, w, h), daemon=True).start()
+        return True
+
+    def _decode(self, path, w, h):
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, w, h, True)
+            pb = pb.apply_embedded_orientation() or pb
+        except GLib.Error as e:
+            log("can't show", os.path.basename(path), e.message)
+            return
+        GLib.idle_add(self._show_pixbuf, pb)
+
+    def _show_pixbuf(self, pb):
+        if self.state != "photos":
+            return False
+        nxt = self.pic_b if self.pics.get_visible_child() is self.pic_a else self.pic_a
+        nxt.set_paintable(Gdk.Texture.new_for_pixbuf(pb))
+        self.pics.set_visible_child(nxt)
+        return False
+
+    # menu and settings -------------------------------------------------------
+    def open_menu(self):
+        win = Gtk.Window(transient_for=self, modal=True, title="Panel", decorated=False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                      margin_top=24, margin_bottom=24, margin_start=24, margin_end=24)
+        for label, cb in (("Back to Home Assistant", self.show_ha),
+                          ("Reload Home Assistant", lambda: (self.load_ha(), self.show_ha())),
+                          ("Refresh photos now", self.start_sync),
+                          ("Settings", self.open_settings),
+                          ("Exit to desktop", self.get_application().quit)):
+            b = Gtk.Button(label=label, css_classes=["bigbutton"])
+            b.connect("clicked", lambda _b, cb=cb: (win.destroy(), cb()))
+            box.append(b)
+        win.set_child(box)
+        self.track(win)
+        win.present()
+
+    def open_settings(self):
+        win = Settings(self)
+        self.track(win)
+        win.present()
+
+    def apply_settings(self, values):
+        old = dict(self.cfg)
+        save_config(values)
+        self.cfg = load_config()
+        if old.get("ha_url") != self.cfg["ha_url"]:
+            self.load_ha()
+        if any(old.get(k) != self.cfg[k] for k in ("immich_url", "immich_key", "album_id")):
+            self.start_sync()
+        if self.photo_timer:
+            self.stop_photos()
+            if self.state == "photos":
+                self.show_photos()
+        self.show_ha()
+        self.last_activity = time.monotonic()
+
+
+class Settings(Gtk.Window):
+    def __init__(self, panel):
+        super().__init__(transient_for=panel, modal=True, title="Panel settings",
+                         default_width=560)
+        self.panel = panel
+        cfg = panel.cfg
+        grid = Gtk.Grid(row_spacing=10, column_spacing=12, margin_top=18, margin_bottom=18,
+                        margin_start=18, margin_end=18)
+        row = 0
+
+        def add(label, widget):
+            nonlocal row
+            grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
+            widget.set_hexpand(True)
+            grid.attach(widget, 1, row, 1, 1)
+            row += 1
+            return widget
+
+        def entry(key, **kw):
+            e = Gtk.Entry(text=cfg.get(key, ""), **kw)
+            return e
+
+        self.ha = add("Home Assistant address", entry("ha_url"))
+        self.im = add("Immich address", entry("immich_url", placeholder_text="http://192.168.1.10:2283"))
+        self.key = add("Immich API key", entry("immich_key", visibility=False,
+                                               placeholder_text="Immich: Account Settings > API Keys"))
+        self.albums = Gtk.StringList()
+        self.album_ids = []
+        if cfg.get("album_id"):
+            self.albums.append(cfg.get("album_name") or cfg["album_id"])
+            self.album_ids.append(cfg["album_id"])
+        abox = Gtk.Box(spacing=8)
+        self.album = Gtk.DropDown(model=self.albums, hexpand=True)
+        load = Gtk.Button(label="Load albums")
+        load.connect("clicked", self.load_albums)
+        abox.append(self.album)
+        abox.append(load)
+        add("Screensaver album", abox)
+        self.status = Gtk.Label(xalign=0, wrap=True)
+        grid.attach(self.status, 1, row, 1, 1)
+        row += 1
+
+        self.idle = add("Photos after (minutes untouched)", Gtk.SpinButton.new_with_range(1, 120, 1))
+        self.idle.set_value(int(cfg.get("idle_minutes", "15") or 15))
+        self.secs = add("Seconds per photo", Gtk.SpinButton.new_with_range(5, 600, 5))
+        self.secs.set_value(int(cfg.get("photo_seconds", "20") or 20))
+        self.night = add("Screen off at night", Gtk.Switch(active=cfg.get("night") == "yes",
+                                                           halign=Gtk.Align.START))
+        self.off = add("Screen off from", entry("night_off"))
+        self.on = add("Screen on from", entry("night_on"))
+        first_run = not os.path.exists(CONFIG)
+        self.boot = add("Start at boot (no login)", Gtk.Switch(active=first_run or os.path.exists(AUTOSTART),
+                                                               halign=Gtk.Align.START))
+
+        btns = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda *a: self.destroy())
+        save = Gtk.Button(label="Save", css_classes=["suggested-action"])
+        save.connect("clicked", self.save)
+        btns.append(cancel)
+        btns.append(save)
+        grid.attach(btns, 0, row, 2, 1)
+        self.set_child(grid)
+
+    def load_albums(self, *_):
+        self.status.set_label("Loading albums…")
+        url, key = self.im.get_text().strip(), self.key.get_text().strip()
+
+        def work():
+            try:
+                res = Immich(url, key).albums()
+                GLib.idle_add(self.got_albums, res, None)
+            except Exception as e:
+                GLib.idle_add(self.got_albums, None, e)
+        threading.Thread(target=work, daemon=True).start()
+
+    def got_albums(self, albums, err):
+        if err is not None:
+            msg = str(err)
+            if isinstance(err, urllib.error.HTTPError) and err.code == 401:
+                msg = "the API key was refused"
+            self.status.set_label("Couldn't load albums: " + msg)
+            return False
+        cur = self.album_ids[self.album.get_selected()] if self.album_ids else None
+        self.albums.splice(0, self.albums.get_n_items(), ["%s (%d)" % (n, c) for _i, n, c in albums])
+        self.album_ids = [i for i, _n, _c in albums]
+        self.album_names = [n for _i, n, _c in albums]
+        if cur in self.album_ids:
+            self.album.set_selected(self.album_ids.index(cur))
+        self.status.set_label("%d albums. Pick the one for the screensaver." % len(albums))
+        return False
+
+    def save(self, *_):
+        sel = self.album.get_selected()
+        album_id = self.album_ids[sel] if self.album_ids and sel < len(self.album_ids) else ""
+        names = getattr(self, "album_names", None)
+        album_name = names[sel] if names and album_id else self.panel.cfg.get("album_name", "")
+        values = {
+            "ha_url": self.ha.get_text().strip() or DEFAULTS["ha_url"],
+            "immich_url": self.im.get_text().strip(),
+            "immich_key": self.key.get_text().strip(),
+            "album_id": album_id,
+            "album_name": album_name,
+            "idle_minutes": str(int(self.idle.get_value())),
+            "photo_seconds": str(int(self.secs.get_value())),
+            "night": "yes" if self.night.get_active() else "no",
+            "night_off": self.off.get_text().strip() or "23:00",
+            "night_on": self.on.get_text().strip() or "07:00",
+        }
+        set_boot(self.boot.get_active())
+        self.panel.apply_settings(values)
+        self.destroy()
+
+
+def set_boot(on):
+    """Autostart in the desktop session, and log in without a password."""
+    if on:
+        os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
+        with open(AUTOSTART, "w") as f:
+            f.write("[Desktop Entry]\nType=Application\nName=Home Assistant panel\n"
+                    "Exec=surface-rt-panel\nX-GNOME-Autostart-enabled=true\n")
+    elif os.path.exists(AUTOSTART):
+        os.unlink(AUTOSTART)
+    try:  # applied as root by surface-rt-panel-autologin.path
+        with open(AUTOLOGIN_REQ, "w") as f:
+            f.write("on\n" if on else "off\n")
+    except OSError as e:
+        log("can't change automatic login:", e)
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+
+    def do_activate(self):
+        win = self.get_active_window()
+        if win:
+            return win.present()
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Panel(self).present()
+
+    def do_shutdown(self):
+        # back on the desktop: let XFCE manage the screen again
+        try:
+            subprocess.run(["xfconf-query", "-c", "xfce4-power-manager", "-p",
+                            "/xfce4-power-manager/presentation-mode", "-s", "false"],
+                           timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        Gtk.Application.do_shutdown(self)
+
+
+if __name__ == "__main__":
+    raise SystemExit(App().run(None))
