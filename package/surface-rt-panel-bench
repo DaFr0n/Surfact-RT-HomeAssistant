@@ -6,6 +6,8 @@ Run it from SSH while the panel is up (it opens its own window on top):
 
     surface-rt-panel-bench            # all variants, about 10 minutes
     surface-rt-panel-bench --emc      # also try a higher memory clock (sudo)
+    surface-rt-panel-bench --url URL  # only the current settings, on any page
+                                      # (e.g. another dashboard), to compare
 
 For each variant it loads the dashboard in a fresh web engine, using a copy
 of the panel's login and cache, and reports:
@@ -204,6 +206,11 @@ def main():
     home = os.path.expanduser("~")
     cfg.read(os.path.join(home, ".config/surface-rt-panel/config.ini"))
     url = cfg.get("panel", "ha_url", fallback=None)
+    if "--url" in sys.argv:
+        i = sys.argv.index("--url")
+        if i + 1 >= len(sys.argv):
+            sys.exit("--url needs an address")
+        url = sys.argv[i + 1]
     if not url:
         sys.exit("Set up the panel first (its settings hold the Home Assistant address).")
     if not os.environ.get("DISPLAY"):
@@ -223,6 +230,8 @@ def main():
             print("no memory clock control here; skipping --emc")
     if "--quick" in sys.argv:
         variants = variants[:2]
+    if "--url" in sys.argv:
+        variants = variants[:1]  # just the panel's own settings
 
     tmp = tempfile.mkdtemp(prefix="panel-bench-")
     src_data = os.path.join(home, ".local/share/surface-rt-panel")

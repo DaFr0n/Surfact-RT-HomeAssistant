@@ -1,5 +1,5 @@
 pkgname=surface-rt-panel
-pkgver=7
+pkgver=8
 pkgrel=0
 pkgdesc="Home Assistant wall panel with an Immich photo screensaver"
 url="https://github.com/DaFr0n/Surface-RT-Nura"
