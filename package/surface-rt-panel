@@ -245,6 +245,37 @@ def vnc_target(server):
     return "%s::%s" % (host, port) if port.isdigit() else server
 
 
+BOOST_REQ = "/run/surface-rt-boost/request"   # from surface-rt-tweaks (root applies it)
+CPU_CHOICES = [("off", "1.4 GHz: normal"),
+               ("1500", "1.5 GHz: boost (tested stable, kept after restart)"),
+               ("1600", "1.6 GHz: experimental (until the next restart)")]
+
+
+def cpu_available():
+    return os.path.isdir(os.path.dirname(BOOST_REQ)) and os.access(os.path.dirname(BOOST_REQ), os.W_OK)
+
+
+def cpu_mode():
+    """off | 1500 | 1600, as the CPU runs now."""
+    try:
+        boost = open("/sys/devices/system/cpu/cpufreq/boost").read().strip() == "1"
+        top = int(open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq").read()) // 1000
+    except (OSError, ValueError):
+        return "off"
+    return str(top) if boost and top in (1500, 1600) else "off"
+
+
+def set_cpu_mode(mode):
+    if mode not in ("off", "1500", "1600") or mode == cpu_mode():
+        return
+    try:
+        with open(BOOST_REQ, "w") as f:
+            f.write(mode + "\n")
+        log("CPU speed:", mode)
+    except OSError as e:
+        log("can't change the CPU speed:", e)
+
+
 # --- Immich ------------------------------------------------------------------
 
 class Immich:
@@ -864,6 +895,10 @@ class Settings(Gtk.Window):
                                                            halign=Gtk.Align.START))
         self.off = add("Screen off from", entry("night_off"))
         self.on = add("Screen on from", entry("night_on"))
+        self.cpu = None
+        if cpu_available():
+            self.cpu = add("CPU speed", Gtk.DropDown.new_from_strings([t for _m, t in CPU_CHOICES]))
+            self.cpu.set_selected([m for m, _t in CPU_CHOICES].index(cpu_mode()))
         self.boot = add("Start at boot (no login)", Gtk.Switch(active=FIRST_RUN or os.path.exists(AUTOLOGIN_CONF),
                                                                halign=Gtk.Align.START))
 
@@ -932,6 +967,8 @@ class Settings(Gtk.Window):
         }
         if self.vnc_pw.get_text():
             values["vnc_password"] = self.vnc_pw.get_text()
+        if self.cpu is not None:
+            set_cpu_mode(CPU_CHOICES[self.cpu.get_selected()][0])
         set_boot(self.boot.get_active())
         self.panel.apply_settings(values)
         self.destroy()
@@ -971,6 +1008,7 @@ WEB_FIELDS = [  # key, label, kind
     ("night", "Screen off at night", "check"),
     ("night_off", "Screen off from (HH:MM)", "text"),
     ("night_on", "Screen on from (HH:MM)", "text"),
+    ("cpu", "CPU speed", "cpu"),
 ]
 
 WEB_PAGE = """<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1">
@@ -1022,6 +1060,13 @@ class WebSettings(http.server.BaseHTTPRequestHandler):
             if kind == "check":
                 out.append('<label><input type=checkbox name=%s value=yes%s>%s</label>' % (
                     key, " checked" if cfg.get(key) == "yes" else "", label))
+                continue
+            if kind == "cpu":
+                if cpu_available():
+                    cur = cpu_mode()
+                    out.append("<label>%s</label><select name=cpu>%s</select>" % (label, "".join(
+                        '<option value="%s"%s>%s</option>' % (m, " selected" if m == cur else "", t)
+                        for m, t in CPU_CHOICES)))
                 continue
             out.append("<label>%s</label>" % label)
             if kind == "source":
@@ -1083,6 +1128,9 @@ class WebSettings(http.server.BaseHTTPRequestHandler):
             elif kind == "number":
                 if v.isdigit() and int(v) > 0:
                     values[key] = v
+            elif kind == "cpu":
+                if v and cpu_available():
+                    set_cpu_mode(v)  # the system keeps this, not the panel's settings
             elif kind == "source":
                 if v in ("web", "vnc"):
                     values[key] = v
