@@ -45,7 +45,7 @@ The first start opens the settings:
 |---|---|
 | Home Assistant address | e.g. `http://192.168.1.20:8123`. Use the IP address if `homeassistant.local` doesn't load. |
 | Immich address | e.g. `http://192.168.1.10:2283` |
-| Immich API key | In Immich: your profile picture → **Account Settings** → **API Keys** → **New API Key**. It needs read access to albums and assets. |
+| Immich API key | In Immich: your profile picture → **Account Settings** → **API Keys** → **New API Key**. Read-only is enough: deselect everything, then tick `album.read`, `asset.read` and `asset.view`. |
 | Screensaver album | Press **Load albums** and pick one. Albums shared with you are listed too. |
 | Start at boot | Logs in automatically and opens the panel when the device starts. |
 
