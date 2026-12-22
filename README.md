@@ -58,9 +58,11 @@ the screen size (1366×768 on the Surface RT), works best.
 
 ## Using it
 
-- **Hold a finger on the slideshow for 2 seconds** to open the menu: back to
-  Home Assistant, reload Home Assistant, refresh photos now, settings, switch
-  to the desktop.
+- **Hold a finger still on the dashboard for 3 seconds** (or on the slideshow
+  for 2) to open the menu: back to Home Assistant, reload Home Assistant,
+  refresh photos now, settings, switch to the desktop. Scrolling and swiping
+  never open it.
+- Over SSH, to get the desktop: `pkill -USR1 -f /usr/bin/surface-rt-panel`
 - To return to the panel from the desktop, restart the tablet (or log out and
   choose **Home Assistant Panel** at the login screen).
 - With a keyboard: **Ctrl+R** reloads Home Assistant, **Ctrl+P** starts the
