@@ -1,12 +1,12 @@
 pkgname=surface-rt-panel
-pkgver=14
+pkgver=15
 pkgrel=0
 pkgdesc="Home Assistant wall panel with an Immich photo screensaver"
 url="https://github.com/DaFr0n/Surface-RT-Nura"
 arch="noarch"
 license="MIT"
 options="!check"
-depends="python3 py3-gobject3 gtk4.0 webkit2gtk-6.0 xset unclutter-xfixes"
+depends="python3 py3-gobject3 gtk4.0 webkit2gtk-6.0 xset unclutter-xfixes tigervnc-client libxscrnsaver"
 source="
 	surface-rt-panel
 	surface-rt-panel.desktop
