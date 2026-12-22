@@ -1,0 +1,30 @@
+#!/bin/sh
+# Lean X session for the Home Assistant panel: only the panel runs, with no
+# desktop, panel, applets or window manager, so Home Assistant gets all of
+# the CPU and memory. Choosing "Switch to the desktop" in the panel's menu
+# starts the normal XFCE desktop in its place.
+
+# a session D-Bus: the systemd user bus if there is one, else our own
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+	if [ -S "/run/user/$(id -u)/bus" ]; then
+		export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+	elif [ -z "${_PANEL_DBUS:-}" ] && command -v dbus-run-session >/dev/null; then
+		_PANEL_DBUS=1 exec dbus-run-session -- "$0" "$@"
+	fi
+fi
+
+export SURFACE_RT_PANEL_SESSION=1 XDG_CURRENT_DESKTOP=surface-rt-panel
+export GTK_A11Y=none NO_AT_BRIDGE=1   # no accessibility bus: nothing here uses it
+
+xset s off s noblank 2>/dev/null
+# hide the mouse pointer on a touch screen; it comes back if a mouse moves
+command -v unclutter >/dev/null && unclutter --hide-on-touch --start-hidden --fork
+
+# keep the panel running: restart it if it ever crashes
+while :; do
+	surface-rt-panel
+	[ $? -eq 0 ] && break   # "Switch to the desktop"
+	sleep 3
+done
+
+command -v startxfce4 >/dev/null && exec startxfce4

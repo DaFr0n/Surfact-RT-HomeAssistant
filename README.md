@@ -23,7 +23,10 @@ any Alpine-based system with an X11 desktop.
   previews and kept on the device. The slideshow costs very little and keeps
   working if Immich is briefly offline. New photos in the album are picked up
   every 6 hours.
-- **Starts at boot** without a login screen (optional).
+- **Starts at boot, as fast as possible** (optional): the tablet logs in
+  straight to a lean session that runs only the panel, with no desktop,
+  taskbar, applets or window manager. All of the CPU and memory go to Home
+  Assistant. **Switch to the desktop** in the menu opens the normal desktop.
 
 ## Install
 
@@ -46,8 +49,9 @@ The first start opens the settings:
 | Screensaver album | Press **Load albums** and pick one. Albums shared with you are listed too. |
 | Start at boot | Logs in automatically and opens the panel when the device starts. |
 
-Then log in to Home Assistant once on the panel. The on-screen keyboard
-appears in the login fields.
+Do this first part from the normal desktop: log in to Home Assistant once on
+the panel there, where the on-screen keyboard appears in the login fields.
+The lean session has no on-screen keyboard, but it remembers the login.
 
 Tip: a dedicated Home Assistant user for the panel, or a dashboard made for
 the screen size (1366×768 on the Surface RT), works best.
@@ -55,8 +59,10 @@ the screen size (1366×768 on the Surface RT), works best.
 ## Using it
 
 - **Hold a finger on the slideshow for 2 seconds** to open the menu: back to
-  Home Assistant, reload Home Assistant, refresh photos now, settings, exit to
-  the desktop.
+  Home Assistant, reload Home Assistant, refresh photos now, settings, switch
+  to the desktop.
+- To return to the panel from the desktop, restart the tablet (or log out and
+  choose **Home Assistant Panel** at the login screen).
 - With a keyboard: **Ctrl+R** reloads Home Assistant, **Ctrl+P** starts the
   photos, **Ctrl+,** opens settings, **Ctrl+Q** exits to the desktop.
 
@@ -67,9 +73,11 @@ slideshow in the same window. Settings, including the Immich API key, are kept
 in `~/.config/surface-rt-panel/config.ini`, readable only by you. Cached photos
 are kept in `~/.cache/surface-rt-panel/photos`.
 
-"Start at boot" adds a desktop autostart entry. It also asks a small system
-service, `surface-rt-panel-autologin.path`, to set LightDM's automatic login
-for your account. The service only accepts requests from administrators (the
+"Start at boot" asks a small system service,
+`surface-rt-panel-autologin.path`, to set LightDM's automatic login for your
+account, into the **Home Assistant Panel** session
+(`surface-rt-panel-session`). That session restarts the panel if it ever
+crashes. The service only accepts requests from administrators (the
 `wheel` group) and only ever turns automatic login on or off for the user who
 asked.
 
