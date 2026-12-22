@@ -1,0 +1,210 @@
+#!/usr/bin/python3
+"""surface-rt-panel-firstboot: one-time setup from panel-setup.txt.
+
+After flashing a panel image, copy panel-setup.example.txt on the boot
+partition (readable from any PC) to panel-setup.txt and fill it in. At the
+next boot, before the network starts, this sets up Wi-Fi, the timezone, the
+login password, start-at-boot and the panel's settings, then deletes the
+file (it holds passwords) and leaves panel-setup.done.txt with a summary.
+"""
+import configparser
+import glob
+import os
+import pwd
+import subprocess
+import uuid
+
+BOOT = "/boot"
+NM_DIR = "/etc/NetworkManager/system-connections"
+LIGHTDM = "/etc/lightdm/lightdm.conf.d/60-surface-rt-panel-autologin.conf"
+
+# setup file [panel] key -> panel config.ini key
+PANEL_KEYS = {
+    "vnc_server": "vnc_server", "vnc_password": "vnc_password",
+    "immich_url": "immich_url", "immich_key": "immich_key", "album": "album_name",
+    "idle_minutes": "idle_minutes", "photo_seconds": "photo_seconds",
+    "night": "night", "night_off": "night_off", "night_on": "night_on",
+    "ha_source": "ha_source", "ha_url": "ha_url",
+}
+PLACEHOLDERS = {"", "your-wifi-name", "your-wifi-password", "changeme"}
+
+
+def log(*a):
+    print("panel-firstboot:", *a, flush=True)
+
+
+def run(args, data=None):
+    """Run a command; a missing or failing one never stops the setup."""
+    try:
+        r = subprocess.run(args, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        return r.returncode == 0, r.stderr.decode(errors="replace").strip()
+    except OSError as e:
+        return False, str(e)
+
+
+def keyfile_escape(v):
+    # NetworkManager keyfiles: backslash escapes, and keep edge spaces
+    v = v.replace("\\", "\\\\")
+    if v.startswith(" "):
+        v = "\\s" + v[1:]
+    return v
+
+
+def find_file():
+    # Windows may save "panel-setup.txt" as "panel-setup.txt.txt"
+    for f in sorted(glob.glob(os.path.join(BOOT, "panel-setup.txt*"))):
+        if os.path.isfile(f):
+            return f
+    return None
+
+
+def read_setup(path):
+    raw = open(path, "rb").read().decode("utf-8-sig", errors="replace").replace("\r", "")
+    cp = configparser.ConfigParser(interpolation=None, comment_prefixes=("#", ";"),
+                                   inline_comment_prefixes=None, strict=False)
+    cp.optionxform = str.lower
+    cp.read_string(raw)
+    return cp
+
+
+def val(cp, section, key):
+    v = cp.get(section, key, fallback="").strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        v = v[1:-1]  # "quoted" values
+    return "" if v.lower() in PLACEHOLDERS else v
+
+
+def panel_user(cp):
+    name = val(cp, "system", "user")
+    if name:
+        return pwd.getpwnam(name)
+    for p in pwd.getpwall():  # the image's normal user (10000 on Nura)
+        if 1000 <= p.pw_uid < 65534 and p.pw_shell not in ("/sbin/nologin", "/bin/false"):
+            return p
+    raise SystemExit("no normal user found")
+
+
+def setup_wifi(cp, done):
+    ssid = val(cp, "wifi", "ssid")
+    if not ssid:
+        return
+    psk = val(cp, "wifi", "password")
+    lines = ["[connection]", "id=" + keyfile_escape(ssid), "uuid=" + str(uuid.uuid4()),
+             "type=wifi", "autoconnect=true", "", "[wifi]", "mode=infrastructure",
+             "ssid=" + keyfile_escape(ssid)]
+    if val(cp, "wifi", "hidden").lower() in ("yes", "true", "1"):
+        lines.append("hidden=true")
+    if psk:
+        lines += ["", "[wifi-security]", "key-mgmt=wpa-psk", "psk=" + keyfile_escape(psk)]
+    lines += ["", "[ipv4]", "method=auto", "", "[ipv6]", "method=auto", ""]
+    os.makedirs(NM_DIR, exist_ok=True)
+    path = os.path.join(NM_DIR, "panel-wifi.nmconnection")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(lines))
+    # if NetworkManager is already running (setup re-run by hand), tell it
+    run(["nmcli", "connection", "reload"])
+    done.append("Wi-Fi: %s%s" % (ssid, "" if psk else " (open network)"))
+
+
+def setup_system(cp, user, done):
+    tz = val(cp, "system", "timezone")
+    if tz:
+        if os.path.exists("/usr/share/zoneinfo/" + tz):
+            try:
+                os.unlink("/etc/localtime")
+            except FileNotFoundError:
+                pass
+            os.symlink("/usr/share/zoneinfo/" + tz, "/etc/localtime")
+            done.append("Timezone: " + tz)
+        else:
+            done.append("Timezone: unknown name '%s' (e.g. Europe/London)" % tz)
+    host = val(cp, "system", "hostname")
+    if host:
+        with open("/etc/hostname", "w") as f:
+            f.write(host + "\n")
+        done.append("Hostname: " + host)
+    pw = val(cp, "system", "password")
+    if pw:
+        ok, err = run(["chpasswd"], ("%s:%s\n" % (user.pw_name, pw)).encode())
+        done.append("Password for %s: %s" % (user.pw_name, "changed" if ok else "not changed (%s)" % err))
+
+
+def setup_panel(cp, user, done):
+    home = user.pw_dir
+    cdir = os.path.join(home, ".config", "surface-rt-panel")
+    path = os.path.join(cdir, "config.ini")
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.read(path)
+    if not cfg.has_section("panel"):
+        cfg.add_section("panel")
+    changed = []
+    for k, ck in PANEL_KEYS.items():
+        v = val(cp, "panel", k)
+        if v:
+            cfg.set("panel", ck, v)
+            changed.append(k)
+    if "album" in changed:
+        cfg.set("panel", "album_id", "")  # found by name at start
+    if not changed:
+        return
+    os.makedirs(cdir, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        cfg.write(f)
+    for d in (os.path.join(home, ".config"), cdir, path):
+        os.chown(d, user.pw_uid, user.pw_gid)
+    secret = {"vnc_password", "immich_key"}
+    done.append("Panel: " + ", ".join(k + ("" if k not in secret else " (set)") for k in changed))
+
+
+def setup_autostart(cp, user, done):
+    if val(cp, "system", "start_panel_at_boot").lower() in ("no", "false", "0"):
+        return
+    if not os.path.isdir("/etc/lightdm"):
+        done.append("Start at boot: LightDM missing, not set")
+        return
+    os.makedirs(os.path.dirname(LIGHTDM), exist_ok=True)
+    with open(LIGHTDM, "w") as f:
+        f.write("# written by surface-rt-panel-firstboot\n[Seat:*]\nautologin-user=%s\n"
+                "autologin-user-timeout=0\nautologin-session=surface-rt-panel\n" % user.pw_name)
+    run(["addgroup", user.pw_name, "autologin"])
+    done.append("Start at boot: the panel, as %s" % user.pw_name)
+
+
+def main():
+    path = find_file()
+    if not path:
+        return
+    log("setting up from", path)
+    done = []
+    try:
+        cp = read_setup(path)
+        user = panel_user(cp)
+        for step in (setup_wifi, setup_system, setup_panel, setup_autostart):
+            try:  # each part on its own: one problem doesn't skip the rest
+                if step is setup_wifi:
+                    step(cp, done)
+                else:
+                    step(cp, user, done)
+            except Exception as e:
+                done.append("Error in %s: %s" % (step.__name__.replace("setup_", ""), e))
+    except Exception as e:  # unreadable file or no user: keep booting
+        done.append("Error: %s" % e)
+    finally:
+        try:
+            os.remove(path)  # it holds the Wi-Fi and other passwords
+        except OSError as e:
+            done.append("Couldn't delete the setup file: %s" % e)
+    summary = "Home Assistant panel: first-boot setup\n\n" + "\n".join(done or ["Nothing to do."]) + "\n"
+    try:
+        with open(os.path.join(BOOT, "panel-setup.done.txt"), "w") as f:
+            f.write(summary)
+    except OSError:
+        pass
+    for line in done:
+        log(line)
+
+
+if __name__ == "__main__":
+    main()

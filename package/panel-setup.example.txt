@@ -1,0 +1,36 @@
+# Home Assistant panel: first-boot setup
+#
+# 1. Copy this file to "panel-setup.txt" (same folder) and fill it in.
+# 2. Put the stick back in the Surface and start it.
+# The panel reads it once at the next start, then DELETES it (it holds
+# passwords) and leaves "panel-setup.done.txt" saying what it did.
+# Leave anything you don't need empty. Lines starting with # are notes.
+
+[wifi]
+ssid = your-wifi-name
+password = your-wifi-password
+# hidden = yes          (only if your network doesn't broadcast its name)
+
+[system]
+timezone = Europe/London
+# A new login password for SSH (the image's default is 147147):
+password =
+# hostname = surface-panel
+
+[panel]
+# Home Assistant from your server's browser container: its VNC address:port,
+# e.g. 192.168.4.3:5901
+vnc_server =
+vnc_password =
+# Immich photo screensaver: address (e.g. http://192.168.4.10:2283), an API
+# key with album.read, asset.read and asset.view, and the album's name
+immich_url =
+immich_key =
+album =
+# Minutes untouched before the photos, seconds per photo
+idle_minutes = 15
+photo_seconds = 20
+# Screen off at night (yes/no) and when
+night = yes
+night_off = 23:00
+night_on = 07:00

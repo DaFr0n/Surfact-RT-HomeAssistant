@@ -10,8 +10,11 @@ any Alpine-based system with an X11 desktop.
 
 ## What it does
 
-- **Home Assistant full screen.** Your dashboard, with no browser bars. The
-  login is remembered.
+- **Home Assistant full screen, drawn by your server.** A browser container on
+  your server (Unraid, NAS, mini PC) runs the dashboard; the panel shows its
+  screen over VNC and sends your taps back. Fast on old hardware, custom cards
+  included. (Tablet mode, drawing Home Assistant on the device itself, is
+  still there for devices without a server: `sudo apk add webkit2gtk-6.0`.)
 - **Photo screensaver.** After 15 minutes untouched (you can change this), it
   shows photos from one Immich album, shuffled, with a clock.
 - **One touch back.** Home Assistant stays loaded while the photos show, so it
@@ -54,7 +57,23 @@ the tablet doesn't load a web engine at all. Dragging to scroll may select
 text instead (VNC sends a mouse); a dashboard that fits the screen, or uses
 tabs, avoids that.
 
-## Install
+## Fresh install: the panel image
+
+[Surface-RT-Nura](https://github.com/DaFr0n/Surface-RT-Nura) builds a ready
+panel image (run its "Build image" workflow with UI **ha-panel**). After
+flashing it to a USB stick, the stick's boot partition (readable from any
+PC) holds `panel-setup.example.txt`:
+
+1. Copy it to `panel-setup.txt` on the same partition and fill it in: Wi-Fi
+   name and password, timezone, a new login password, the server's VNC address
+   and password, Immich address, API key and album name.
+2. Boot the Surface from the stick. At first start the panel sets everything
+   up, deletes `panel-setup.txt` (it holds passwords) and writes
+   `panel-setup.done.txt` saying what it did.
+3. To install to the internal storage, SSH in and run `sudo surface-rt-install-emmc`;
+   the setup is copied with it.
+
+## Install on an existing system
 
 Download the `.apk` from the [latest release](../../releases/latest), then:
 
@@ -98,8 +117,9 @@ which you can edit over SSH (`nano`), then restart the panel with
 ## A dedicated panel: strip the desktop
 
 Once the panel starts at boot by itself, the desktop is only taking memory
-and storage. This removes it and the apps a panel doesn't use, and keeps
-Wi-Fi, Bluetooth, sound, SSH and the panel:
+and storage. This removes it and the apps a panel doesn't use (and, as the
+server draws Home Assistant, the web engine, sound and 3D drivers), and keeps
+Wi-Fi, Bluetooth, SSH and the panel:
 
     sudo surface-rt-panel-strip           # dry run: lists what would go
     sudo surface-rt-panel-strip --apply   # does it
@@ -118,6 +138,12 @@ the desktop back: `sudo apk add postmarketos-ui-xfce4`.
   choose **Home Assistant Panel** at the login screen).
 - With a keyboard: **Ctrl+R** reloads Home Assistant, **Ctrl+P** starts the
   photos, **Ctrl+,** opens settings, **Ctrl+Q** exits to the desktop.
+
+## Measuring (tablet mode)
+
+`tools/surface-rt-panel-bench` measures the dashboard in tablet mode (load
+time, idle CPU, redraw speed, which entities update most, script and card
+errors with a screenshot). It needs `webkit2gtk-6.0`.
 
 ## How it works
 

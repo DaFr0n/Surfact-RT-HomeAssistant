@@ -1,16 +1,19 @@
 pkgname=surface-rt-panel
-pkgver=15
+pkgver=16
 pkgrel=0
 pkgdesc="Home Assistant wall panel with an Immich photo screensaver"
-url="https://github.com/DaFr0n/Surface-RT-Nura"
+url="https://github.com/DaFr0n/Surfact-RT-HomeAssistant"
 arch="noarch"
 license="MIT"
 options="!check"
-depends="python3 py3-gobject3 gtk4.0 webkit2gtk-6.0 xset unclutter-xfixes tigervnc-client libxscrnsaver"
+depends="python3 py3-gobject3 gtk4.0 xset unclutter-xfixes tigervnc-client libxscrnsaver tzdata"
+# tablet mode (Home Assistant drawn on the device) also needs: webkit2gtk-6.0
 source="
 	surface-rt-panel
 	surface-rt-panel.desktop
-	surface-rt-panel-bench
+	surface-rt-panel-firstboot
+	surface-rt-panel-firstboot.service
+	panel-setup.example.txt
 	surface-rt-panel-strip
 	surface-rt-panel-session
 	surface-rt-panel.xsession
@@ -23,7 +26,15 @@ source="
 
 package() {
 	install -Dm755 "$srcdir"/surface-rt-panel "$pkgdir"/usr/bin/surface-rt-panel
-	install -Dm755 "$srcdir"/surface-rt-panel-bench "$pkgdir"/usr/bin/surface-rt-panel-bench
+
+	# first-boot setup from panel-setup.txt on the boot partition
+	install -Dm755 "$srcdir"/surface-rt-panel-firstboot "$pkgdir"/usr/libexec/surface-rt-panel-firstboot
+	install -Dm644 "$srcdir"/surface-rt-panel-firstboot.service \
+		"$pkgdir"/usr/lib/systemd/system/surface-rt-panel-firstboot.service
+	install -d "$pkgdir"/usr/lib/systemd/system/multi-user.target.wants
+	ln -s ../surface-rt-panel-firstboot.service \
+		"$pkgdir"/usr/lib/systemd/system/multi-user.target.wants/surface-rt-panel-firstboot.service
+	install -Dm644 "$srcdir"/panel-setup.example.txt "$pkgdir"/boot/panel-setup.example.txt
 	install -Dm755 "$srcdir"/surface-rt-panel-strip "$pkgdir"/usr/bin/surface-rt-panel-strip
 	install -Dm644 "$srcdir"/surface-rt-panel.desktop \
 		"$pkgdir"/usr/share/applications/surface-rt-panel.desktop

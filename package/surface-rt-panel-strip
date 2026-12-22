@@ -5,11 +5,13 @@
 #   sudo surface-rt-panel-strip           dry run: shows what would go
 #   sudo surface-rt-panel-strip --apply   removes it
 #
-# Kept: the kernel and drivers, Wi-Fi (NetworkManager), Bluetooth, sound,
-# SSH, the firewall, logins (logind, console), the display server, LightDM
-# (it only starts the panel session, then idles), Nura's base system
-# settings and the panel. Removed: the XFCE desktop and its apps, tray applets,
-# the on-screen keyboard, browsers, themes and wallpapers.
+# Kept: the kernel and drivers, Wi-Fi (NetworkManager), Bluetooth, SSH, the
+# firewall, logins (logind, console), the display server, LightDM (it only
+# starts the panel session, then idles), Nura's base system settings and the
+# panel. Removed: the XFCE desktop and its apps, tray applets, the on-screen
+# keyboard, browsers, themes and wallpapers, and, as the panel shows Home
+# Assistant from a server, the web engine, the sound system and the 3D
+# graphics drivers (the display runs in plain software mode).
 #
 # To get a desktop back later:  sudo apk add postmarketos-ui-xfce4
 set -eu
@@ -38,11 +40,9 @@ keep=""
 for p in \
 	lightdm lightdm-gtk-greeter slick-greeter lightdm-mini-greeter \
 	xorg-server xinit xf86-input-libinput xf86-input-evdev xf86-video-modesetting \
-	mesa-dri-gallium mesa-grate \
 	networkmanager networkmanager-wifi networkmanager-cli networkmanager-tui wpa_supplicant \
 	bluez bluez-deprecated \
-	pipewire wireplumber pipewire-pulse pipewire-alsa pulseaudio pulseaudio-alsa alsa-utils alsa-ucm-conf \
-	gst-plugins-base gst-plugins-good gst-plugin-pipewire \
+	alsa-utils \
 	openssh openssh-server sudo-rs nano \
 	font-dejavu adwaita-icon-theme \
 	dbus systemd systemd-logind \
@@ -50,8 +50,6 @@ for p in \
 	nftables postmarketos-base-nftables postmarketos-config-nftables \
 	postmarketos-config-nftables-networkmanager openssh-nftrules \
 	postmarketos-base-ui postmarketos-base-ui-networkmanager \
-	postmarketos-base-ui-audio postmarketos-base-ui-audio-backend-pulseaudio \
-	postmarketos-base-ui-audio-backend-pipewire \
 	surface-rt-tweaks surface-rt-panel; do
 	installed "$p" && keep="$keep $p"
 done
@@ -63,7 +61,14 @@ for p in postmarketos-ui-xfce4 \
 	blueman network-manager-applet onboard pavucontrol gnome-keyring \
 	xfce-polkit mousepad ristretto parole \
 	faenza-icon-theme greybird-themes nura-artwork-wallpapers font-twemoji \
-	zenity xfce4-screensaver lxqt-policykit; do
+	zenity xfce4-screensaver lxqt-policykit \
+	webkit2gtk-6.0 webkit2gtk-4.1 \
+	pipewire wireplumber pipewire-pulse pipewire-alsa pulseaudio pulseaudio-alsa \
+	alsa-plugins-pulse pulseaudio-utils pavucontrol \
+	postmarketos-base-ui-audio postmarketos-base-ui-audio-backend-pulseaudio \
+	postmarketos-base-ui-audio-backend-pipewire \
+	gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugin-pipewire gst-libav \
+	mesa-dri-gallium mesa-grate mesa-demos mesa-utils glmark2 kmscube; do
 	installed "$p" && remove="$remove $p"
 done
 for p in $(apk info 2>/dev/null | grep -E '^(xfce4-|xfdesktop|xfwm4|xfconf|thunar|tumbler|garcon|exo$|libxfce4|xfce-)' || true); do
