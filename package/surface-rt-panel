@@ -90,6 +90,8 @@ DEFAULTS = {
     "ha_source": "vnc",    # vnc: show a server's browser; web: draw Home Assistant here
     "vnc_server": "",      # e.g. 192.168.4.10:7914 (a browser container's VNC port)
     "vnc_password": "",
+    "show_pointer": "no",  # touch panel: hide the mouse pointer while the panel runs
+    "terminal": "no",      # a Terminal item in the menu (needs a keyboard)
     "web": "yes",          # settings page on the network
     "web_port": "8780",
     "web_pin": "",         # made at first start; shown in Settings and the menu
@@ -236,6 +238,65 @@ class XIdle:
         return self.info.contents.idle / 1000.0
 
 
+class XPointer:
+    """Hide or show the mouse pointer on the whole screen (XFixes). A hide
+    lasts while this connection is open, i.e. while the panel runs, and covers
+    every window, the VNC viewer's included."""
+    def __init__(self):
+        self.ok = self.hidden = False
+        try:
+            self.x = ctypes.CDLL("libX11.so.6")
+            self.xf = ctypes.CDLL("libXfixes.so.3")
+            self.x.XOpenDisplay.restype = ctypes.c_void_p
+            self.x.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+            self.x.XDefaultRootWindow.restype = ctypes.c_ulong
+            self.x.XFlush.argtypes = [ctypes.c_void_p]
+            for f in (self.xf.XFixesHideCursor, self.xf.XFixesShowCursor):
+                f.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+            self.dpy = self.x.XOpenDisplay(None)
+            self.root = self.x.XDefaultRootWindow(self.dpy)
+            self.ok = bool(self.dpy)
+        except (OSError, AttributeError) as e:
+            log("can't hide the pointer:", e)
+
+    def focus_window_named(self, title):
+        """With no window manager nothing gives a new window the keyboard:
+        find the top-level window with this title and focus it. True if found."""
+        if not self.ok:
+            return False
+        x, ul, vp = self.x, ctypes.c_ulong, ctypes.c_void_p
+        x.XQueryTree.argtypes = [vp, ul, ctypes.POINTER(ul), ctypes.POINTER(ul),
+                                 ctypes.POINTER(ctypes.POINTER(ul)), ctypes.POINTER(ctypes.c_uint)]
+        x.XFetchName.argtypes = [vp, ul, ctypes.POINTER(ctypes.c_char_p)]
+        x.XSetInputFocus.argtypes = [vp, ul, ctypes.c_int, ul]
+        x.XFree.argtypes = [vp]
+        r, p, kids, n = ul(), ul(), ctypes.POINTER(ul)(), ctypes.c_uint()
+        if not x.XQueryTree(self.dpy, self.root, ctypes.byref(r), ctypes.byref(p),
+                            ctypes.byref(kids), ctypes.byref(n)):
+            return False
+        found = 0
+        try:
+            for i in range(n.value):
+                name = ctypes.c_char_p()
+                if x.XFetchName(self.dpy, kids[i], ctypes.byref(name)) and name.value:
+                    if name.value.decode(errors="replace") == title:
+                        found = kids[i]
+        finally:
+            if n.value:
+                x.XFree(kids)
+        if found:
+            x.XSetInputFocus(self.dpy, found, 1, 0)  # RevertToPointerRoot, CurrentTime
+            x.XFlush(self.dpy)
+        return bool(found)
+
+    def set_visible(self, visible):
+        if not self.ok or visible != self.hidden:
+            return  # nothing to change (hides count, so never hide twice)
+        (self.xf.XFixesShowCursor if visible else self.xf.XFixesHideCursor)(self.dpy, self.root)
+        self.x.XFlush(self.dpy)
+        self.hidden = not visible
+
+
 def vnc_target(server):
     """'host:port' as the user types it -> TigerVNC's 'host::port'."""
     server = server.strip()
@@ -372,6 +433,7 @@ class Panel(Gtk.ApplicationWindow):
         # with a VNC viewer and appear on top only for photos, night and menus
         self.vnc = self.cfg.get("ha_source") == "vnc"
         self.viewer_pid = None
+        self.terminal_pid = None
         self.quitting = False
         self.xidle = XIdle() if self.vnc else None
         if not self.vnc:
@@ -434,6 +496,8 @@ class Panel(Gtk.ApplicationWindow):
             app.set_accels_for_action("app." + name, [accel])
 
         self.keep_screen_on()
+        self.pointer = XPointer()
+        self.pointer.set_visible(self.cfg.get("show_pointer") == "yes")
         if self.vnc:
             GLib.idle_add(self.start_viewer)
         else:
@@ -445,6 +509,9 @@ class Panel(Gtk.ApplicationWindow):
         self.fullscreen()
         # from SSH: pkill -USR1 -f /usr/bin/surface-rt-panel  -> the desktop
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: (app.quit(), False)[1])
+        # pkill (e.g. after an update): close the viewer and terminal too;
+        # exit code 3 makes the panel session start the panel again
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.on_sigterm)
         GLib.timeout_add_seconds(10, self.tick)
         GLib.timeout_add_seconds(6 * 3600, self.start_sync)
         self.start_sync()
@@ -467,7 +534,22 @@ class Panel(Gtk.ApplicationWindow):
         return web
 
     # VNC viewer (Home Assistant from a server) --------------------------------
+    VIEWER_PIDFILE = os.path.join(CACHE_DIR, "vncviewer.pid")
+
+    def kill_old_viewer(self):
+        """A viewer left by an earlier panel (killed, crashed) would stay on
+        top of ours: end it."""
+        try:
+            pid = int(open(self.VIEWER_PIDFILE).read())
+            if "vncviewer" in open("/proc/%d/cmdline" % pid, "rb").read().decode(errors="replace"):
+                os.kill(pid, signal.SIGTERM)
+                log("ended a VNC viewer left by an earlier panel")
+        except (OSError, ValueError):
+            pass
+
     def start_viewer(self):
+        if self.viewer_pid is None:
+            self.kill_old_viewer()
         server = self.cfg.get("vnc_server", "").strip()
         if not server:
             self.web.set_label("Set the server's VNC address in Settings\n"
@@ -496,6 +578,12 @@ class Panel(Gtk.ApplicationWindow):
             return False
         self.viewer_pid = pid
         self.viewer_started = time.monotonic()
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            with open(self.VIEWER_PIDFILE, "w") as f:
+                f.write(str(pid))
+        except OSError:
+            pass
         GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, self.viewer_exited)
         log("VNC viewer started for", server)
         # once it has had time to connect, step aside unless we have work
@@ -530,6 +618,19 @@ class Panel(Gtk.ApplicationWindow):
                 os.kill(self.viewer_pid, signal.SIGTERM)
             except OSError:
                 pass
+
+    def on_sigterm(self):
+        self.quitting = True
+        self.stop_viewer()
+        if self.terminal_pid:
+            try:
+                os.kill(self.terminal_pid, signal.SIGTERM)
+            except OSError:
+                pass
+        app = self.get_application()
+        app.exit_code = 3
+        app.quit()
+        return False
 
     def restart_panel(self):
         """Start again with new settings (switching between web and vnc)."""
@@ -673,7 +774,7 @@ class Panel(Gtk.ApplicationWindow):
 
     def tick(self):
         self.dialogs = [w for w in self.dialogs if w.get_visible()]
-        if self.dialogs:
+        if self.dialogs or self.terminal_pid:
             self.last_activity = time.monotonic()
         idle = time.monotonic() - self.last_activity
         if self.vnc and self.xidle:
@@ -778,12 +879,14 @@ class Panel(Gtk.ApplicationWindow):
         win = Gtk.Window(transient_for=self, modal=True, title="Panel", decorated=False)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                       margin_top=24, margin_bottom=24, margin_start=24, margin_end=24)
-        for label, cb in (("Back to Home Assistant", self.show_ha),
-                          ("Reconnect to Home Assistant" if self.vnc else "Reload Home Assistant",
-                           lambda: (self.load_ha(), self.show_ha())),
-                          ("Refresh photos now", self.start_sync),
-                          ("Settings", self.open_settings),
-                          self.leave_item()):
+        items = [("Back to Home Assistant", self.show_ha),
+                 ("Reconnect to Home Assistant" if self.vnc else "Reload Home Assistant",
+                  lambda: (self.load_ha(), self.show_ha())),
+                 ("Refresh photos now", self.start_sync)]
+        if self.cfg.get("terminal") == "yes":
+            items.append(("Terminal", self.open_terminal))
+        items += [("Settings", self.open_settings), self.leave_item()]
+        for label, cb in items:
             b = Gtk.Button(label=label, css_classes=["bigbutton"])
             b.connect("clicked", lambda _b, cb=cb: (win.destroy(), cb()))
             box.append(b)
@@ -810,6 +913,40 @@ class Panel(Gtk.ApplicationWindow):
         return "http://%s:%s  (PIN %s)" % (local_ip(), self.cfg.get("web_port", "8780"),
                                           self.cfg.get("web_pin", ""))
 
+    def open_terminal(self):
+        """A full-screen terminal, logged in as this user; 'exit' closes it."""
+        if self.terminal_pid:
+            return
+        w, h = max(self.get_width(), 800), max(self.get_height(), 600)
+        cols, rows = w // 8, h // 17  # DejaVu Sans Mono at size 11
+        args = ["xterm", "-ls", "-fa", "DejaVu Sans Mono", "-fs", "11", "-bg", "black",
+                "-fg", "white", "-geometry", "%dx%d+0+0" % (cols, rows), "-title", "Panel terminal"]
+        try:
+            pid = GLib.spawn_async(args, working_directory=os.path.expanduser("~"),
+                                   flags=GLib.SpawnFlags.SEARCH_PATH |
+                                   GLib.SpawnFlags.DO_NOT_REAP_CHILD)[0]
+        except GLib.Error as e:
+            log("no terminal:", e.message, "(sudo apk add xterm)")
+            return
+        self.terminal_pid = pid
+        self.pointer.set_visible(True)  # a mouse may be used here
+        # once it's on screen, give it the keyboard (retry while it starts)
+        tries = [0]
+
+        def focus():
+            tries[0] += 1
+            return not self.pointer.focus_window_named("Panel terminal") and tries[0] < 20
+        GLib.timeout_add(300, focus)
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, self.terminal_exited)
+        log("terminal opened")
+
+    def terminal_exited(self, pid, status):
+        GLib.spawn_close_pid(pid)
+        self.terminal_pid = None
+        self.pointer.set_visible(self.cfg.get("show_pointer") == "yes")
+        self.last_activity = time.monotonic()
+        self.show_ha()
+
     def open_settings(self):
         win = Settings(self)
         self.track(win)
@@ -826,6 +963,7 @@ class Panel(Gtk.ApplicationWindow):
             return
         if self.vnc and any(old.get(k) != self.cfg.get(k) for k in ("vnc_server", "vnc_password")):
             self.load_ha()  # reconnect with the new server or password
+        self.pointer.set_visible(self.cfg.get("show_pointer") == "yes")
         if not self.vnc and old.get("ha_url") != self.cfg["ha_url"]:
             self.load_ha()
         if any(old.get(k) != self.cfg[k] for k in ("immich_url", "immich_key", "album_id")):
@@ -895,6 +1033,10 @@ class Settings(Gtk.Window):
                                                            halign=Gtk.Align.START))
         self.off = add("Screen off from", entry("night_off"))
         self.on = add("Screen on from", entry("night_on"))
+        self.pointer = add("Show mouse pointer", Gtk.Switch(active=cfg.get("show_pointer") == "yes",
+                                                             halign=Gtk.Align.START))
+        self.terminal = add("Terminal in the menu (needs a keyboard)",
+                            Gtk.Switch(active=cfg.get("terminal") == "yes", halign=Gtk.Align.START))
         self.cpu = None
         if cpu_available():
             self.cpu = add("CPU speed", Gtk.DropDown.new_from_strings([t for _m, t in CPU_CHOICES]))
@@ -964,6 +1106,8 @@ class Settings(Gtk.Window):
             "night": "yes" if self.night.get_active() else "no",
             "night_off": self.off.get_text().strip() or "23:00",
             "night_on": self.on.get_text().strip() or "07:00",
+            "show_pointer": "yes" if self.pointer.get_active() else "no",
+            "terminal": "yes" if self.terminal.get_active() else "no",
         }
         if self.vnc_pw.get_text():
             values["vnc_password"] = self.vnc_pw.get_text()
@@ -1008,6 +1152,8 @@ WEB_FIELDS = [  # key, label, kind
     ("night", "Screen off at night", "check"),
     ("night_off", "Screen off from (HH:MM)", "text"),
     ("night_on", "Screen on from (HH:MM)", "text"),
+    ("show_pointer", "Show mouse pointer (for a mouse; off for touch only)", "check"),
+    ("terminal", "Terminal in the panel's menu (needs a keyboard; anyone at the panel could use it)", "check"),
     ("cpu", "CPU speed", "cpu"),
 ]
 
