@@ -1,0 +1,7 @@
+# Home Assistant panel: its settings page (surface-rt-panel, port 8780)
+table inet filter {
+	chain input {
+		iifname "wwan*" tcp dport 8780 drop comment "drop panel settings from wwan"
+		tcp dport 8780 accept comment "accept panel settings page"
+	}
+}
