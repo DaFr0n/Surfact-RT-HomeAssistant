@@ -1,6 +1,8 @@
 [Unit]
 Description=Home Assistant panel: first-boot setup from panel-setup.txt
-ConditionPathExistsGlob=/boot/panel-setup.txt*
+# a setup file is waiting, or this has never run (completes the image's login)
+ConditionPathExistsGlob=|/boot/panel-setup.txt*
+ConditionPathExists=|!/var/lib/surface-rt-panel/firstboot-done
 After=local-fs.target
 Before=NetworkManager.service lightdm.service display-manager.service
 
