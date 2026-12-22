@@ -8,6 +8,9 @@ Run it from SSH while the panel is up (it opens its own window on top):
     surface-rt-panel-bench --emc      # also try a higher memory clock (sudo)
     surface-rt-panel-bench --url URL  # only the current settings, on any page
                                       # (e.g. another dashboard), to compare
+    surface-rt-panel-bench --inspect  # why a dashboard looks wrong: script
+                                      # errors, card errors, what rendered,
+                                      # and a screenshot in /tmp/panel-shot.png
     surface-rt-panel-bench --events   # which Home Assistant entities update
                                       # most often, and the CPU they cost
                                       # (--minutes N to listen longer)
@@ -48,6 +51,39 @@ VARIANTS = [
 
 
 # --- one measurement (child process) -----------------------------------------
+
+ERRORS_JS = """
+window.__panelErrors = [];
+window.addEventListener('error', function(e){
+  window.__panelErrors.push((e.message||'error') + (e.filename ? ' @ '+e.filename.split('/').pop()+':'+e.lineno : ''));
+}, true);
+window.addEventListener('unhandledrejection', function(e){
+  window.__panelErrors.push('promise: ' + (e.reason && (e.reason.message || e.reason)));
+});"""
+
+INSPECT_JS = """
+(function(){
+  var tags={}, errs=[], n=0;
+  function walk(root){
+    var all=root.querySelectorAll('*');
+    for(var i=0;i<all.length;i++){
+      var el=all[i], t=el.tagName.toLowerCase(); n++;
+      if(t.indexOf('-')>0) tags[t]=(tags[t]||0)+1;
+      if(t==='hui-error-card' || t==='hui-warning'){
+        var txt=(el.shadowRoot?el.shadowRoot.textContent:el.textContent)||'';
+        errs.push(t+': '+txt.replace(/\\s+/g,' ').trim().slice(0,200));
+      }
+      if(el.shadowRoot) walk(el.shadowRoot);
+    }
+  }
+  walk(document);
+  var undef=Object.keys(tags).filter(function(t){return !customElements.get(t)});
+  var cards=Object.keys(tags).filter(function(t){return /card|tile|badge|section/.test(t)})
+    .sort(function(a,b){return tags[b]-tags[a]}).slice(0,25).map(function(t){return t+' x'+tags[t]});
+  document.title='inspect:'+JSON.stringify({url:location.href,elements:n,cards:cards,
+    undefined_elements:undef.slice(0,25),card_errors:errs.slice(0,20),
+    script_errors:(window.__panelErrors||[]).slice(0,20),ua:navigator.userAgent});
+})();"""
 
 EVENTS_JS = """
 (function(){
@@ -120,7 +156,10 @@ def child(url, data_dir, cache_dir, accel, out, mode="speed", listen_s="60"):
     def activate(a):
         Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
         sess = WebKit.NetworkSession.new(data_dir, cache_dir)
-        web = WebKit.WebView(network_session=sess)
+        ucm = WebKit.UserContentManager()
+        ucm.add_script(WebKit.UserScript.new(ERRORS_JS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                                             WebKit.UserScriptInjectionTime.START, None, None))
+        web = WebKit.WebView(network_session=sess, user_content_manager=ucm)
         st = web.get_settings()
         st.set_hardware_acceleration_policy(
             WebKit.HardwareAccelerationPolicy.ALWAYS if accel == "always"
@@ -167,12 +206,37 @@ def child(url, data_dir, cache_dir, accel, out, mode="speed", listen_s="60"):
                 return True
             res["load_s"] = round(state["loaded"], 1)
             state["i0"] = (now, cpu)
+            if mode == "inspect":
+                GLib.timeout_add(5000, do_inspect)  # let late cards finish
+                return False
             if mode == "events":
                 web.evaluate_javascript(EVENTS_JS.replace("LISTEN_MS", str(int(listen_s * 1000))),
                                         -1, None, None, None, None, None)
                 GLib.timeout_add(1000, poll_events)
             else:
                 GLib.timeout_add(15000, idle_done)
+            return False
+
+        def do_inspect():
+            web.evaluate_javascript(INSPECT_JS, -1, None, None, None, None, None)
+            GLib.timeout_add(1000, poll_inspect)
+            return False
+
+        def poll_inspect():
+            title = web.get_title() or ""
+            if not title.startswith("inspect:"):
+                return True
+            res["inspect"] = json.loads(title[8:])
+
+            def shot(w, result):
+                try:
+                    tex = w.get_snapshot_finish(result)
+                    tex.save_to_png("/tmp/panel-shot.png")
+                    res["shot"] = "/tmp/panel-shot.png"
+                except Exception as e:
+                    res["shot"] = "failed: %s" % e
+                finish()
+            web.get_snapshot(WebKit.SnapshotRegion.VISIBLE, WebKit.SnapshotOptions.NONE, None, shot)
             return False
 
         def poll_events():
@@ -272,9 +336,9 @@ def main():
             print("no memory clock control here; skipping --emc")
     if "--quick" in sys.argv:
         variants = variants[:2]
-    if "--url" in sys.argv or "--events" in sys.argv:
+    if "--url" in sys.argv or "--events" in sys.argv or "--inspect" in sys.argv:
         variants = variants[:1]  # just the panel's own settings
-    mode = "events" if "--events" in sys.argv else "speed"
+    mode = "events" if "--events" in sys.argv else "inspect" if "--inspect" in sys.argv else "speed"
     listen_s = 60
     if "--minutes" in sys.argv:
         listen_s = 60 * float(sys.argv[sys.argv.index("--minutes") + 1])
@@ -284,9 +348,9 @@ def main():
     src_cache = os.path.join(home, ".cache/surface-rt-panel/web")
     print("Dashboard:", url)
     print("Each test loads it fresh; the screen shows it while measuring.\n")
-    if mode != "events":
+    if mode == "speed":
         print("%-22s %6s %7s %8s %6s %9s" % ("variant", "page s", "ready s", "idle cpu", "fps", "draw cpu"))
-    else:
+    elif mode == "events":
         print("Listening to Home Assistant for %d seconds once the dashboard is up..." % listen_s)
     try:
         for v in variants:
@@ -317,6 +381,16 @@ def main():
                 emc_floor(emc_orig)
             if r.get("error") or (r.get("events") or {}).get("error"):
                 print("%-22s  failed: %s" % (name, r.get("error") or r["events"]["error"]))
+            elif mode == "inspect":
+                iv = r["inspect"]
+                print("\nPage: %s  (%d elements drawn)" % (iv["url"], iv["elements"]))
+                for k, label in (("cards", "Cards and sections found"),
+                                 ("undefined_elements", "Elements that never loaded (custom cards?)"),
+                                 ("card_errors", "Card errors"), ("script_errors", "Script errors")):
+                    print("\n%s:" % label)
+                    for x in iv[k] or ["(none)"]:
+                        print("  " + x)
+                print("\nScreenshot:", r.get("shot"))
             elif mode == "events":
                 ev = r["events"]
                 print("\nWith nobody touching it, the dashboard used %d%% CPU (100%% = 1 core)." % r["idle_cpu"])
@@ -334,7 +408,7 @@ def main():
         if emc_orig is not None:
             emc_floor(emc_orig)
         shutil.rmtree(tmp, ignore_errors=True)
-    if mode != "events":
+    if mode == "speed":
         print("\nLower 'ready' and higher 'fps' are better. Paste this table back.")
 
 
