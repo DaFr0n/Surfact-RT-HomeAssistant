@@ -1,8 +1,12 @@
-# Home Assistant panel: its settings page (port 8780) and, when switched on,
-# its browser terminal (port 8781)
+# Home Assistant panel: its settings page (port 8780) and browser terminal
+# (port 8781). The terminal may run without a password ("No passwords from my
+# home network"), so its port is open only to home-network (private) addresses.
 table inet filter {
 	chain input {
 		iifname "wwan*" tcp dport { 8780, 8781 } drop comment "drop panel pages from wwan"
-		tcp dport { 8780, 8781 } accept comment "accept panel settings page and terminal"
+		tcp dport 8780 accept comment "accept panel settings page"
+		ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 } tcp dport 8781 accept comment "accept panel terminal from home network"
+		ip6 saddr { fe80::/10, fc00::/7, ::1 } tcp dport 8781 accept comment "accept panel terminal from home network (IPv6)"
+		tcp dport 8781 drop comment "panel terminal: home network only"
 	}
 }
