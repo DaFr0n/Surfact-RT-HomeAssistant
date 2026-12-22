@@ -105,12 +105,6 @@ fi
 say "Removing the desktop and apps..."
 # shellcheck disable=SC2086
 apk del $remove
-# a dedicated touch panel: no mouse pointer on screen (the X server's default
-# "X" cursor shows wherever nothing else draws one)
-mkdir -p /etc/lightdm/lightdm.conf.d
-printf '# written by surface-rt-panel-strip: a touch panel needs no pointer\n[Seat:*]\nxserver-command=X -nocursor\n' \
-	> /etc/lightdm/lightdm.conf.d/70-surface-rt-panel-nocursor.conf
-say "Mouse pointer hidden (delete /etc/lightdm/lightdm.conf.d/70-surface-rt-panel-nocursor.conf to get it back)."
 after=$(df -m / | awk 'NR==2{print $3}')
 say ""
 say "Done: about $((before - after)) MB freed. Restart to run with the lighter system:"

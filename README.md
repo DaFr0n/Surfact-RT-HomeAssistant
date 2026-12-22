@@ -105,6 +105,17 @@ The lean session has no on-screen keyboard, but it remembers the login.
 Tip: a dedicated Home Assistant user for the panel, or a dashboard made for
 the screen size (1366×768 on the Surface RT), works best.
 
+## Pointer and terminal
+
+- **Show mouse pointer** (Settings, settings page): off by default, so no
+  pointer shows anywhere on a touch panel. Turn it on if you plug in a mouse.
+  Takes effect at once.
+- **Terminal in the menu**: off by default. When on, the menu gets a
+  **Terminal** item that opens a full-screen terminal, logged in as the
+  panel's user; `exit` closes it. It needs a keyboard (Type Cover, USB or
+  Bluetooth). Anyone at the panel could use it; `sudo` still asks for the
+  password.
+
 ## CPU speed (Surface RT)
 
 On a Surface RT with Surface-RT-Nura's packages, Settings and the settings
