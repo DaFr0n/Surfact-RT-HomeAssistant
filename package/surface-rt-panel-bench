@@ -1,0 +1,264 @@
+#!/usr/bin/python3
+"""surface-rt-panel-bench: measure how fast the Home Assistant dashboard runs
+under different web-engine settings, on this device, with your dashboard.
+
+Run it from SSH while the panel is up (it opens its own window on top):
+
+    surface-rt-panel-bench            # all variants, about 10 minutes
+    surface-rt-panel-bench --emc      # also try a higher memory clock (sudo)
+
+For each variant it loads the dashboard in a fresh web engine, using a copy
+of the panel's login and cache, and reports:
+
+  ready s   seconds from opening the page until the CPU settles (dashboard drawn)
+  ready cpu CPU seconds spent getting there (lower = less work)
+  fps       full-screen frames per second the drawing can deliver
+  draw cpu  CPU use while drawing those frames (400% = all 4 cores)
+
+Nothing is changed on the system, except the memory clock floor during the
+--emc runs, which is put back afterwards.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+PANEL = "surface-rt-panel"
+EMC = "/sys/class/devfreq/6000c800.actmon/min_freq"
+
+VARIANTS = [
+    # name, environment, web engine hardware acceleration
+    ("default", {}, "never"),
+    ("paint threads 1", {"WEBKIT_SKIA_CPU_PAINTING_THREADS": "1"}, "never"),
+    ("paint threads 3", {"WEBKIT_SKIA_CPU_PAINTING_THREADS": "3"}, "never"),
+    ("paint threads 4", {"WEBKIT_SKIA_CPU_PAINTING_THREADS": "4"}, "never"),
+    ("GTK renderer gl", {"GSK_RENDERER": "gl"}, "never"),
+    ("web accel on (GL)", {"GSK_RENDERER": "gl"}, "always"),
+]
+
+
+# --- one measurement (child process) -----------------------------------------
+
+def child(url, data_dir, cache_dir, accel, out):
+    os.environ.setdefault("GSK_RENDERER", "cairo")
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("WebKit", "6.0")
+    from gi.repository import GLib, Gtk, WebKit
+
+    me = os.getpid()
+    hz = os.sysconf("SC_CLK_TCK")
+
+    def tree_cpu():
+        """CPU seconds used by this process and the web engine's processes."""
+        kids, total = {me}, 0
+        stats = []
+        for p in os.listdir("/proc"):
+            if p.isdigit():
+                try:
+                    with open("/proc/%s/stat" % p) as f:
+                        s = f.read()
+                except OSError:
+                    continue
+                rest = s[s.rindex(")") + 2:].split()
+                stats.append((int(p), int(rest[1]), int(rest[11]) + int(rest[12])))
+        changed = True
+        while changed:
+            changed = False
+            for pid, ppid, _t in stats:
+                if ppid in kids and pid not in kids:
+                    kids.add(pid)
+                    changed = True
+        for pid, _pp, t in stats:
+            if pid in kids:
+                total += t
+        return total / hz
+
+    res = {"error": None}
+    app = Gtk.Application()
+
+    def finish(err=None):
+        if err:
+            res["error"] = err
+        with open(out, "w") as f:
+            json.dump(res, f)
+        app.quit()
+        return False
+
+    def activate(a):
+        Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
+        sess = WebKit.NetworkSession.new(data_dir, cache_dir)
+        web = WebKit.WebView(network_session=sess)
+        st = web.get_settings()
+        st.set_hardware_acceleration_policy(
+            WebKit.HardwareAccelerationPolicy.ALWAYS if accel == "always"
+            else WebKit.HardwareAccelerationPolicy.NEVER)
+        st.set_enable_smooth_scrolling(False)
+        st.set_enable_webgl(False)
+        win = Gtk.ApplicationWindow(application=a, title="panel benchmark")
+        win.set_default_size(1366, 768)
+        win.set_child(web)
+        win.fullscreen()
+        win.present()
+
+        t0, c0 = time.monotonic(), tree_cpu()
+        state = {"loaded": None, "quiet": 0, "last": (t0, c0)}
+
+        def on_load(w, ev):
+            if ev == WebKit.LoadEvent.FINISHED and state["loaded"] is None:
+                state["loaded"] = time.monotonic() - t0
+
+        def on_fail(*_a):
+            GLib.idle_add(finish, "page didn't load")
+            return False
+        web.connect("load-changed", on_load)
+        web.connect("load-failed", on_fail)
+        web.load_uri(url)
+
+        def settle():
+            now, cpu = time.monotonic(), tree_cpu()
+            lt, lc = state["last"]
+            state["last"] = (now, cpu)
+            busy = (cpu - lc) / max(now - lt, 1e-3)
+            if state["loaded"] is not None and busy < 0.15:
+                state["quiet"] += 1
+            else:
+                state["quiet"] = 0
+            if state["quiet"] >= 3:  # 3 s calm: the dashboard is drawn
+                res["load_s"] = round(state["loaded"], 1)
+                res["ready_s"] = round(now - t0 - 3, 1)
+                res["ready_cpu"] = round(cpu - c0, 1)
+                GLib.timeout_add(500, frames)
+                return False
+            if now - t0 > 120:
+                finish("not ready after 120 s")
+                return False
+            return True
+        GLib.timeout_add(1000, settle)
+
+        def frames():
+            # a full-screen layer over the dashboard that changes every frame:
+            # every frame is a full redraw, so this measures drawing speed
+            js = """
+            (function(){
+              var d=document.createElement('div');
+              d.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647';
+              document.documentElement.appendChild(d);
+              var n=0,t0=performance.now();
+              function f(t){ n++; d.style.background='rgba('+(n%255)+',0,0,0.04)';
+                if(t-t0<8000) requestAnimationFrame(f);
+                else { document.title='fps:'+(n*1000/(t-t0)).toFixed(1); d.remove(); } }
+              requestAnimationFrame(f);
+            })();"""
+            state["f0"] = (time.monotonic(), tree_cpu())
+            web.evaluate_javascript(js, -1, None, None, None, None, None)
+            GLib.timeout_add(1000, poll_frames)
+            return False
+
+        def poll_frames():
+            title = web.get_title() or ""
+            if title.startswith("fps:"):
+                t1, c1 = time.monotonic(), tree_cpu()
+                t0f, c0f = state["f0"]
+                res["fps"] = float(title[4:])
+                res["draw_cpu"] = round(100 * (c1 - c0f) / (t1 - t0f))
+                return finish()
+            if time.monotonic() - state["f0"][0] > 30:
+                return finish("frame test didn't finish")
+            return True
+
+    app.connect("activate", activate)
+    app.run(None)
+
+
+# --- driver ------------------------------------------------------------------
+
+def emc_floor(hz):
+    try:
+        subprocess.run(["sudo", "tee", EMC], input=("%d\n" % hz).encode(),
+                       stdout=subprocess.DEVNULL, check=True)
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
+def main():
+    sys.path.insert(0, "/usr/bin")
+    import configparser
+    cfg = configparser.ConfigParser()
+    home = os.path.expanduser("~")
+    cfg.read(os.path.join(home, ".config/surface-rt-panel/config.ini"))
+    url = cfg.get("panel", "ha_url", fallback=None)
+    if not url:
+        sys.exit("Set up the panel first (its settings hold the Home Assistant address).")
+    if not os.environ.get("DISPLAY"):
+        os.environ["DISPLAY"] = ":0"
+        xa = os.path.join(home, ".Xauthority")
+        if os.path.exists(xa):
+            os.environ.setdefault("XAUTHORITY", xa)
+
+    variants = list(VARIANTS)
+    emc_orig = None
+    if "--emc" in sys.argv:
+        try:
+            emc_orig = int(open(EMC).read())
+            variants += [("memory floor 400 MHz", {}, "never", 400000000),
+                         ("memory floor 750 MHz", {}, "never", 750000000)]
+        except OSError:
+            print("no memory clock control here; skipping --emc")
+    if "--quick" in sys.argv:
+        variants = variants[:2]
+
+    tmp = tempfile.mkdtemp(prefix="panel-bench-")
+    src_data = os.path.join(home, ".local/share/surface-rt-panel")
+    src_cache = os.path.join(home, ".cache/surface-rt-panel/web")
+    print("Dashboard:", url)
+    print("Each test loads it fresh; the screen shows it while measuring.\n")
+    print("%-22s %7s %9s %6s %9s" % ("variant", "ready s", "ready cpu", "fps", "draw cpu"))
+    try:
+        for v in variants:
+            name, env, accel = v[:3]
+            if len(v) > 3 and not emc_floor(v[3]):
+                print("%-22s  (needs sudo; skipped)" % name)
+                continue
+            data, cache = os.path.join(tmp, "data"), os.path.join(tmp, "cache")
+            for d in (data, cache):
+                shutil.rmtree(d, ignore_errors=True)
+            if os.path.isdir(src_data):
+                shutil.copytree(src_data, data)
+            if os.path.isdir(src_cache):  # a warm cache, like the panel has
+                shutil.copytree(src_cache, cache)
+            out = os.path.join(tmp, "result.json")
+            if os.path.exists(out):
+                os.unlink(out)
+            e = dict(os.environ, **env)
+            try:
+                subprocess.run([sys.executable, os.path.abspath(__file__), "--child",
+                                url, data, cache, accel, out], env=e, timeout=200,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                r = json.load(open(out))
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                r = {"error": "crashed or hung"}
+            if len(v) > 3 and emc_orig is not None:
+                emc_floor(emc_orig)
+            if r.get("error"):
+                print("%-22s  failed: %s" % (name, r["error"]))
+            else:
+                print("%-22s %7.1f %9.1f %6.1f %8d%%" % (
+                    name, r["ready_s"], r["ready_cpu"], r["fps"], r["draw_cpu"]))
+            sys.stdout.flush()
+    finally:
+        if emc_orig is not None:
+            emc_floor(emc_orig)
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("\nLower 'ready' and higher 'fps' are better. Paste this table back.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--child":
+        child(*sys.argv[2:7])
+    else:
+        main()
