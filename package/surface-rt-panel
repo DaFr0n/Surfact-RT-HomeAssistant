@@ -313,6 +313,28 @@ class XPointer:
         self.hidden = not visible
 
 
+def spawn(args, cwd=None, quiet=False):
+    """Start a helper program; returns its pid. The caller watches it with
+    GLib.child_watch_add (which also reaps it). Plain subprocess, as
+    GLib.spawn_async's Python signature differs between PyGObject versions."""
+    out = subprocess.DEVNULL if quiet else None
+    proc = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
+                            stderr=out, close_fds=True)
+    _CHILDREN[proc.pid] = proc  # held, so Python never reaps it behind GLib's back
+    return proc.pid
+
+
+_CHILDREN = {}
+
+
+def watch_child(pid, callback):
+    """GLib reaps the child and calls callback(pid, status)."""
+    def done(p, status):
+        _CHILDREN.pop(p, None)
+        callback(p, status)
+    GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, done)
+
+
 def vnc_target(server):
     """'host:port' as the user types it -> TigerVNC's 'host::port'."""
     server = server.strip()
@@ -589,11 +611,10 @@ class Panel(Gtk.ApplicationWindow):
             args += ["-PasswordFile", path]
         args.append(vnc_target(server))
         try:
-            pid = GLib.spawn_async(args, flags=GLib.SpawnFlags.SEARCH_PATH |
-                                   GLib.SpawnFlags.DO_NOT_REAP_CHILD)[0]
-        except GLib.Error as e:
+            pid = spawn(args)
+        except OSError as e:
             self.web.set_label("Can't start the VNC viewer: %s\n"
-                               "Install it with: sudo apk add tigervnc-client" % e.message)
+                               "Install it with: sudo apk add tigervnc-client" % e)
             return False
         self.viewer_pid = pid
         self.viewer_started = time.monotonic()
@@ -603,7 +624,7 @@ class Panel(Gtk.ApplicationWindow):
                 f.write(str(pid))
         except OSError:
             pass
-        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, self.viewer_exited)
+        watch_child(pid, self.viewer_exited)
         log("VNC viewer started for", server)
         # once it has had time to connect, step aside unless we have work
         GLib.timeout_add(2500, self.step_aside)
@@ -615,7 +636,6 @@ class Panel(Gtk.ApplicationWindow):
         return False
 
     def viewer_exited(self, pid, status):
-        GLib.spawn_close_pid(pid)
         if pid != self.viewer_pid:
             return
         self.viewer_pid = None
@@ -956,20 +976,15 @@ class Panel(Gtk.ApplicationWindow):
         args = ["ttyd", "-p", port, "-W", "-m", "2", "-c", "panel:" + pw,
                 "-t", "titleFixed=Surface panel terminal", "-t", "fontSize=15", "sh", "-l"]
         try:
-            pid = GLib.spawn_async(args, working_directory=os.path.expanduser("~"),
-                                   flags=GLib.SpawnFlags.SEARCH_PATH |
-                                   GLib.SpawnFlags.DO_NOT_REAP_CHILD |
-                                   GLib.SpawnFlags.STDOUT_TO_DEV_NULL |
-                                   GLib.SpawnFlags.STDERR_TO_DEV_NULL)[0]
-        except GLib.Error as e:
-            log("no browser terminal:", e.message, "(sudo apk add ttyd)")
+            pid = spawn(args, cwd=os.path.expanduser("~"), quiet=True)
+        except OSError as e:
+            log("no browser terminal:", e, "(sudo apk add ttyd)")
             return
         self.ttyd_pid, self.ttyd_stopping = pid, False
-        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, self.web_terminal_exited)
+        watch_child(pid, self.web_terminal_exited)
         log("browser terminal on port", port)
 
     def web_terminal_exited(self, pid, status):
-        GLib.spawn_close_pid(pid)
         self.ttyd_pid = None
         if not self.ttyd_stopping and not self.quitting and self.cfg.get("web_terminal") == "yes":
             GLib.timeout_add_seconds(5, lambda: (self.update_web_terminal(), False)[1])
@@ -1006,11 +1021,9 @@ class Panel(Gtk.ApplicationWindow):
         args = ["xterm", "-ls", "-fa", "DejaVu Sans Mono", "-fs", "11", "-bg", "black",
                 "-fg", "white", "-geometry", "%dx%d+0+0" % (cols, rows), "-title", "Panel terminal"]
         try:
-            pid = GLib.spawn_async(args, working_directory=os.path.expanduser("~"),
-                                   flags=GLib.SpawnFlags.SEARCH_PATH |
-                                   GLib.SpawnFlags.DO_NOT_REAP_CHILD)[0]
-        except GLib.Error as e:
-            log("no terminal:", e.message, "(sudo apk add xterm)")
+            pid = spawn(args, cwd=os.path.expanduser("~"))
+        except OSError as e:
+            log("no terminal:", e, "(sudo apk add xterm)")
             return
         self.terminal_pid = pid
         self.pointer.set_visible(True)  # a mouse may be used here
@@ -1021,11 +1034,10 @@ class Panel(Gtk.ApplicationWindow):
             tries[0] += 1
             return not self.pointer.focus_window_named("Panel terminal") and tries[0] < 20
         GLib.timeout_add(300, focus)
-        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, self.terminal_exited)
+        watch_child(pid, self.terminal_exited)
         log("terminal opened")
 
     def terminal_exited(self, pid, status):
-        GLib.spawn_close_pid(pid)
         self.terminal_pid = None
         self.pointer.set_visible(self.cfg.get("show_pointer") == "yes")
         self.last_activity = time.monotonic()
