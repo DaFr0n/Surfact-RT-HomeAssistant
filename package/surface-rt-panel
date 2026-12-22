@@ -163,7 +163,7 @@ class Immich:
                 page = int(nxt) if nxt else 0
             return ids
         except urllib.error.HTTPError as e:
-            if e.code not in (400, 404):
+            if e.code not in (400, 403, 404):  # 403: key without asset.read
                 raise
         # older servers: the album lists its assets itself
         a = self._req("/api/albums/" + urllib.parse.quote(album_id))
