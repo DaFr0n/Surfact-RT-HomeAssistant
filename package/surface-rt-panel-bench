@@ -8,6 +8,8 @@ Run it from SSH while the panel is up (it opens its own window on top):
     surface-rt-panel-bench --emc      # also try a higher memory clock (sudo)
     surface-rt-panel-bench --url URL  # only the current settings, on any page
                                       # (e.g. another dashboard), to compare
+    surface-rt-panel-bench --events   # which Home Assistant entities update
+                                      # most often, and the CPU they cost
 
 For each variant it loads the dashboard in a fresh web engine, using a copy
 of the panel's login and cache, and reports:
@@ -46,7 +48,28 @@ VARIANTS = [
 
 # --- one measurement (child process) -----------------------------------------
 
-def child(url, data_dir, cache_dir, accel, out):
+EVENTS_JS = """
+(function(){
+  var ha=document.querySelector('home-assistant');
+  var conn=ha && ha.hass && ha.hass.connection;
+  if(!conn){ document.title='events:{"error":"not logged in to Home Assistant"}'; return; }
+  var counts={}, n=0, t0=performance.now();
+  conn.subscribeEvents(function(e){
+    n++; var id=(e.data&&e.data.entity_id)||'?'; counts[id]=(counts[id]||0)+1;
+  },'state_changed').then(function(unsub){
+    setTimeout(function(){
+      unsub();
+      var secs=(performance.now()-t0)/1000;
+      var top=Object.keys(counts).sort(function(a,b){return counts[b]-counts[a]}).slice(0,15)
+        .map(function(k){return [k,counts[k]]});
+      document.title='events:'+JSON.stringify({secs:secs,total:n,
+        entities:Object.keys(ha.hass.states).length,top:top});
+    }, 60000);
+  });
+})();"""
+
+
+def child(url, data_dir, cache_dir, accel, out, mode="speed"):
     os.environ.setdefault("GSK_RENDERER", "cairo")
     import gi
     gi.require_version("Gtk", "4.0")
@@ -142,8 +165,24 @@ def child(url, data_dir, cache_dir, accel, out):
                 return True
             res["load_s"] = round(state["loaded"], 1)
             state["i0"] = (now, cpu)
-            GLib.timeout_add(15000, idle_done)
+            if mode == "events":
+                web.evaluate_javascript(EVENTS_JS, -1, None, None, None, None, None)
+                GLib.timeout_add(1000, poll_events)
+            else:
+                GLib.timeout_add(15000, idle_done)
             return False
+
+        def poll_events():
+            title = web.get_title() or ""
+            if title.startswith("events:"):
+                t1, c1 = time.monotonic(), tree_cpu()
+                ti, ci = state["i0"]
+                res["idle_cpu"] = round(100 * (c1 - ci) / (t1 - ti))
+                res["events"] = json.loads(title[7:])
+                return finish()
+            if time.monotonic() - state["i0"][0] > 90:
+                return finish("couldn't listen to Home Assistant events")
+            return True
         GLib.timeout_add(1000, settle)
 
         def idle_done():
@@ -230,15 +269,19 @@ def main():
             print("no memory clock control here; skipping --emc")
     if "--quick" in sys.argv:
         variants = variants[:2]
-    if "--url" in sys.argv:
+    if "--url" in sys.argv or "--events" in sys.argv:
         variants = variants[:1]  # just the panel's own settings
+    mode = "events" if "--events" in sys.argv else "speed"
 
     tmp = tempfile.mkdtemp(prefix="panel-bench-")
     src_data = os.path.join(home, ".local/share/surface-rt-panel")
     src_cache = os.path.join(home, ".cache/surface-rt-panel/web")
     print("Dashboard:", url)
     print("Each test loads it fresh; the screen shows it while measuring.\n")
-    print("%-22s %6s %7s %8s %6s %9s" % ("variant", "page s", "ready s", "idle cpu", "fps", "draw cpu"))
+    if mode != "events":
+        print("%-22s %6s %7s %8s %6s %9s" % ("variant", "page s", "ready s", "idle cpu", "fps", "draw cpu"))
+    else:
+        print("Listening to Home Assistant for 60 seconds once the dashboard is up...")
     try:
         for v in variants:
             name, env, accel = v[:3]
@@ -258,15 +301,23 @@ def main():
             e = dict(os.environ, **env)
             try:
                 subprocess.run([sys.executable, os.path.abspath(__file__), "--child",
-                                url, data, cache, accel, out], env=e, timeout=200,
+                                url, data, cache, accel, out, mode], env=e, timeout=240,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 r = json.load(open(out))
             except (subprocess.TimeoutExpired, OSError, ValueError):
                 r = {"error": "crashed or hung"}
             if len(v) > 3 and emc_orig is not None:
                 emc_floor(emc_orig)
-            if r.get("error"):
-                print("%-22s  failed: %s" % (name, r["error"]))
+            if r.get("error") or (r.get("events") or {}).get("error"):
+                print("%-22s  failed: %s" % (name, r.get("error") or r["events"]["error"]))
+            elif mode == "events":
+                ev = r["events"]
+                print("\nWith nobody touching it, the dashboard used %d%% CPU (100%% = 1 core)." % r["idle_cpu"])
+                print("Home Assistant sent %d state changes in %.0f s (%.1f per second), across %d entities." % (
+                    ev["total"], ev["secs"], ev["total"] / max(ev["secs"], 1), ev["entities"]))
+                print("Every change is processed by the dashboard, shown on it or not. The busiest:\n")
+                for ent, c in ev["top"]:
+                    print("  %5d  %5.1f/min  %s" % (c, 60.0 * c / max(ev["secs"], 1), ent))
             else:
                 ready = "busy" if r["ready_s"] is None else "%.1f" % r["ready_s"]
                 print("%-22s %6.1f %7s %7d%% %6.1f %8d%%" % (
@@ -276,11 +327,12 @@ def main():
         if emc_orig is not None:
             emc_floor(emc_orig)
         shutil.rmtree(tmp, ignore_errors=True)
-    print("\nLower 'ready' and higher 'fps' are better. Paste this table back.")
+    if mode != "events":
+        print("\nLower 'ready' and higher 'fps' are better. Paste this table back.")
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--child":
-        child(*sys.argv[2:7])
+        child(*sys.argv[2:8])
     else:
         main()
