@@ -45,6 +45,10 @@ photo screensaver, night screen-off and menu work as before.
    - `FF_OPEN_URL`: your panel dashboard, e.g. `http://192.168.4.190:8123/my-panel/0`
    - `FF_KIOSK`: `1` (after you've logged in once), to hide the browser bars
    - `VNC_PASSWORD`: a password (add it as a variable if the template lacks it)
+   - `FF_PREF_SMOOTHSCROLL` = `general.smoothScroll=false` and
+     `FF_PREF_REDUCEDMOTION` = `ui.prefersReducedMotion=1`: no animations, so
+     changes arrive as one clean update instead of a jaggy stream over VNC
+     (Home Assistant skips its transitions when asked to reduce motion)
    - note the host port mapped to the container's VNC port 5900 (e.g. `7914`)
 2. Open the container's web page (its 5800 port, e.g. `http://server:7814`) once
    and log in to Home Assistant there, ticking *Keep me logged in*.
