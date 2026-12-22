@@ -92,6 +92,9 @@ DEFAULTS = {
     "vnc_password": "",
     "show_pointer": "no",  # touch panel: hide the mouse pointer while the panel runs
     "terminal": "no",      # a Terminal item in the menu (needs a keyboard)
+    "web_terminal": "no",  # a terminal in the settings page's browser (ttyd)
+    "web_terminal_port": "8781",
+    "web_terminal_password": "",  # made when first switched on
     "web": "yes",          # settings page on the network
     "web_port": "8780",
     "web_pin": "",         # made at first start; shown in Settings and the menu
@@ -258,6 +261,19 @@ class XPointer:
             self.ok = bool(self.dpy)
         except (OSError, AttributeError) as e:
             log("can't hide the pointer:", e)
+
+    def query(self):
+        """(x, y, button 1 down) for the pointer, wherever it is."""
+        if not self.ok:
+            return None
+        x, ul, vp, ci, cu = self.x, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_int, ctypes.c_uint
+        x.XQueryPointer.argtypes = [vp, ul, ctypes.POINTER(ul), ctypes.POINTER(ul), ctypes.POINTER(ci),
+                                    ctypes.POINTER(ci), ctypes.POINTER(ci), ctypes.POINTER(ci),
+                                    ctypes.POINTER(cu)]
+        r, c, rx, ry, wx, wy, m = ul(), ul(), ci(), ci(), ci(), ci(), cu()
+        if not x.XQueryPointer(self.dpy, self.root, *(ctypes.byref(v) for v in (r, c, rx, ry, wx, wy, m))):
+            return None
+        return rx.value, ry.value, bool(m.value & (1 << 8))  # Button1Mask
 
     def focus_window_named(self, title):
         """With no window manager nothing gives a new window the keyboard:
@@ -498,6 +514,9 @@ class Panel(Gtk.ApplicationWindow):
         self.keep_screen_on()
         self.pointer = XPointer()
         self.pointer.set_visible(self.cfg.get("show_pointer") == "yes")
+        if self.vnc:  # touches go to the viewer: watch for the 3-second hold ourselves
+            self.vnc_hold = None
+            GLib.timeout_add(200, self.watch_vnc_hold)
         if self.vnc:
             GLib.idle_add(self.start_viewer)
         else:
@@ -622,6 +641,7 @@ class Panel(Gtk.ApplicationWindow):
     def on_sigterm(self):
         self.quitting = True
         self.stop_viewer()
+        self.update_web_terminal()
         if self.terminal_pid:
             try:
                 os.kill(self.terminal_pid, signal.SIGTERM)
@@ -898,6 +918,70 @@ class Panel(Gtk.ApplicationWindow):
         self.track(win)
         win.present()
 
+    def watch_vnc_hold(self):
+        """Server mode: a finger held still for 3 seconds on the dashboard
+        opens the menu, as in tablet mode."""
+        q = self.pointer.query() if self.state == "ha" and not self.dialogs and not self.terminal_pid else None
+        if not q or not q[2]:
+            self.vnc_hold = None
+            return True
+        x, y, _down = q
+        now = time.monotonic()
+        h = self.vnc_hold
+        if h is None:
+            self.vnc_hold = [now, x, y, False]
+        elif not h[3]:
+            if abs(x - h[1]) + abs(y - h[2]) > 24:
+                h[0], h[1], h[2] = now, x, y  # moved: a scroll or swipe, start again
+            elif now - h[0] >= 3:
+                h[3] = True  # once per hold
+                self.menu_on_top()
+        return True
+
+    # browser terminal (ttyd) ------------------------------------------------
+    def update_web_terminal(self):
+        want = self.cfg.get("web_terminal") == "yes" and not self.quitting
+        if want and not getattr(self, "ttyd_pid", None):
+            self.start_web_terminal()
+        elif not want and getattr(self, "ttyd_pid", None):
+            self.ttyd_stopping = True
+            try:
+                os.kill(self.ttyd_pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+    def start_web_terminal(self):
+        pw = self.cfg.get("web_terminal_password", "")
+        port = self.cfg.get("web_terminal_port", "8781")
+        args = ["ttyd", "-p", port, "-W", "-m", "2", "-c", "panel:" + pw,
+                "-t", "titleFixed=Surface panel terminal", "-t", "fontSize=15", "sh", "-l"]
+        try:
+            pid = GLib.spawn_async(args, working_directory=os.path.expanduser("~"),
+                                   flags=GLib.SpawnFlags.SEARCH_PATH |
+                                   GLib.SpawnFlags.DO_NOT_REAP_CHILD |
+                                   GLib.SpawnFlags.STDOUT_TO_DEV_NULL |
+                                   GLib.SpawnFlags.STDERR_TO_DEV_NULL)[0]
+        except GLib.Error as e:
+            log("no browser terminal:", e.message, "(sudo apk add ttyd)")
+            return
+        self.ttyd_pid, self.ttyd_stopping = pid, False
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, self.web_terminal_exited)
+        log("browser terminal on port", port)
+
+    def web_terminal_exited(self, pid, status):
+        GLib.spawn_close_pid(pid)
+        self.ttyd_pid = None
+        if not self.ttyd_stopping and not self.quitting and self.cfg.get("web_terminal") == "yes":
+            GLib.timeout_add_seconds(5, lambda: (self.update_web_terminal(), False)[1])
+
+    def menu_on_top(self):
+        """The menu from outside (settings page), also in server mode, where
+        touches on the dashboard go to the VNC viewer, not to us."""
+        self.last_activity = time.monotonic()
+        if self.vnc:
+            self.present()
+        self.open_menu()
+
     def leave_item(self):
         app = self.get_application()
         if not IN_PANEL_SESSION:
@@ -956,6 +1040,9 @@ class Panel(Gtk.ApplicationWindow):
         old = dict(self.cfg)
         merged = dict(old)
         merged.update(values)
+        if merged.get("web_terminal") == "yes" and not merged.get("web_terminal_password"):
+            # its own strong password: a 6-digit PIN is too easy to guess for a shell
+            merged["web_terminal_password"] = secrets.token_urlsafe(9)
         save_config(merged)
         self.cfg = load_config()
         if old.get("ha_source", "web") != self.cfg.get("ha_source", "web"):
@@ -964,6 +1051,7 @@ class Panel(Gtk.ApplicationWindow):
         if self.vnc and any(old.get(k) != self.cfg.get(k) for k in ("vnc_server", "vnc_password")):
             self.load_ha()  # reconnect with the new server or password
         self.pointer.set_visible(self.cfg.get("show_pointer") == "yes")
+        self.update_web_terminal()
         if not self.vnc and old.get("ha_url") != self.cfg["ha_url"]:
             self.load_ha()
         if any(old.get(k) != self.cfg[k] for k in ("immich_url", "immich_key", "album_id")):
@@ -1154,6 +1242,7 @@ WEB_FIELDS = [  # key, label, kind
     ("night_on", "Screen on from (HH:MM)", "text"),
     ("show_pointer", "Show mouse pointer (for a mouse; off for touch only)", "check"),
     ("terminal", "Terminal in the panel's menu (needs a keyboard; anyone at the panel could use it)", "check"),
+    ("web_terminal", "Terminal on this page (a shell as the panel's user, with its own password; home network only)", "check"),
     ("cpu", "CPU speed", "cpu"),
 ]
 
@@ -1169,7 +1258,8 @@ button.alt{background:#777} .msg{background:#dff0d8;padding:10px;border-radius:6
 <form method=post action="/save">%(fields)s
 <button>Save</button></form>
 <form method=post action="/action" style="display:inline"><button class=alt name=do value=reload>Reload Home Assistant</button>
-<button class=alt name=do value=photos>Show photos now</button><button class=alt name=do value=sync>Refresh photos</button></form>
+<button class=alt name=do value=photos>Show photos now</button><button class=alt name=do value=sync>Refresh photos</button>
+<button class=alt name=do value=menu>Show the panel's menu</button>%(terminal)s</form>
 </body></html>"""
 
 
@@ -1181,16 +1271,38 @@ class WebSettings(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    failures = {}  # client address -> (wrong tries, locked until)
+    flock = threading.Lock()
+
     def _auth(self):
-        pin = self.panel.cfg.get("web_pin", "")
-        got = self.headers.get("Authorization", "")
-        want = "Basic " + base64.b64encode(("panel:" + pin).encode()).decode()
-        if pin and secrets.compare_digest(got, want):
-            return True
+        ip = self.client_address[0]
+        with self.flock:
+            n, until = self.failures.get(ip, (0, 0))
+        if time.monotonic() < until:  # too many wrong PINs: wait a minute
+            self.send_response(429)
+            self.send_header("Retry-After", "60")
+            self.end_headers()
+            return False
+        ok = self._check_pin()
+        with self.flock:
+            if ok:
+                self.failures.pop(ip, None)
+            elif self.headers.get("Authorization"):
+                n += 1
+                self.failures[ip] = (0, time.monotonic() + 60) if n >= 5 else (n, 0)
+        return ok or self._ask()
+
+    def _ask(self):
         self.send_response(401)
         self.send_header("WWW-Authenticate", 'Basic realm="Panel: user panel, password = the PIN"')
         self.end_headers()
         return False
+
+    def _check_pin(self):
+        pin = self.panel.cfg.get("web_pin", "")
+        got = self.headers.get("Authorization", "")
+        want = "Basic " + base64.b64encode(("panel:" + pin).encode()).decode()
+        return bool(pin) and secrets.compare_digest(got, want)
 
     def _page(self, msg="", err=False):
         cfg = self.panel.cfg
@@ -1235,7 +1347,15 @@ class WebSettings(http.server.BaseHTTPRequestHandler):
                 out.append('<input name=%s value="%s"%s>' % (
                     key, v, " inputmode=numeric" if kind == "number" else ""))
         m = '<p class="msg%s">%s</p>' % (" err" if err else "", html.escape(msg)) if msg else ""
-        body = (WEB_PAGE % {"msg": m, "fields": "".join(out)}).encode()
+        term = ('<button class=alt name=do value=terminal>Open terminal on the panel</button>'
+                if cfg.get("terminal") == "yes" else "")
+        if cfg.get("web_terminal") == "yes" and cfg.get("web_terminal_password"):
+            host = (self.headers.get("Host") or local_ip()).rsplit(":", 1)[0]
+            url = "http://%s:%s/" % (host, cfg.get("web_terminal_port", "8781"))
+            m += ('<p class=msg><b>Terminal:</b> <a href="%s" target="_blank">%s</a> &mdash; user '
+                  '<code>panel</code>, password <code>%s</code></p>' % (
+                      html.escape(url), html.escape(url), html.escape(cfg["web_terminal_password"])))
+        body = (WEB_PAGE % {"msg": m, "fields": "".join(out), "terminal": term}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -1259,7 +1379,10 @@ class WebSettings(http.server.BaseHTTPRequestHandler):
         if self.path == "/action":
             do = get("do")
             fn = {"reload": lambda: (self.panel.load_ha(), self.panel.show_ha()),
-                  "photos": self.panel.show_photos, "sync": self.panel.start_sync}.get(do)
+                  "photos": self.panel.show_photos, "sync": self.panel.start_sync,
+                  "menu": self.panel.menu_on_top,
+                  "terminal": self.panel.open_terminal if self.panel.cfg.get("terminal") == "yes" else None,
+                  }.get(do)
             if fn:
                 GLib.idle_add(lambda: (fn(), False)[1])
             return self._page("Done.")
@@ -1334,12 +1457,14 @@ class App(Gtk.Application):
         panel = Panel(self)
         panel.present()
         start_web(panel)
+        panel.update_web_terminal()
 
     def do_shutdown(self):
         win = self.get_active_window()
         if isinstance(win, Panel):
             win.quitting = True
             win.stop_viewer()
+            win.update_web_terminal()
         # back on the desktop: let XFCE manage the screen again
         if not IN_XFCE:
             return Gtk.Application.do_shutdown(self)
