@@ -1,0 +1,12 @@
+[Unit]
+Description=Home Assistant panel: first-boot setup from panel-setup.txt
+ConditionPathExistsGlob=/boot/panel-setup.txt*
+After=local-fs.target
+Before=NetworkManager.service lightdm.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/surface-rt-panel-firstboot
+
+[Install]
+WantedBy=multi-user.target
