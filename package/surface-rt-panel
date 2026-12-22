@@ -10,8 +10,9 @@ off; a touch wakes it.
 Photos are downloaded once as screen-sized previews and cached, so the
 slideshow is cheap for the Tegra 3 and keeps working if Immich is away.
 
-Settings: long-press the slideshow for 2 seconds (or Ctrl+, with a keyboard)
-and choose Settings. They are kept in ~/.config/surface-rt-panel/config.ini.
+Menu (settings, switch to the desktop): hold a finger on the dashboard for
+3 seconds, or on the slideshow for 2. From SSH, the desktop:
+pkill -USR1 -f /usr/bin/surface-rt-panel They are kept in ~/.config/surface-rt-panel/config.ini.
 Keyboard: Ctrl+R reload Home Assistant, Ctrl+P start the slideshow,
 Ctrl+Q exit to the desktop.
 
@@ -24,6 +25,7 @@ import datetime
 import json
 import os
 import random
+import signal
 import subprocess
 import threading
 import time
@@ -210,6 +212,7 @@ class Panel(Gtk.ApplicationWindow):
         self.syncing, self.sync_msg = False, None
         self.night_reloaded = False
         self.dialogs = []          # menu or settings open: no screensaver
+        self.hold_timer = 0
 
         os.makedirs(DATA_DIR, exist_ok=True)
         session = WebKit.NetworkSession.new(DATA_DIR, os.path.join(CACHE_DIR, "web"))
@@ -249,6 +252,8 @@ class Panel(Gtk.ApplicationWindow):
         click = Gtk.GestureClick(button=0, propagation_phase=cap)
         click.connect("pressed", self.on_press)
         click.connect("released", self.on_release)
+        drag = Gtk.GestureDrag(button=0, propagation_phase=cap)
+        drag.connect("drag-update", self.on_drag)
         motion = Gtk.EventControllerMotion(propagation_phase=cap)
         motion.connect("motion", self.on_motion)
         keys = Gtk.EventControllerKey(propagation_phase=cap)
@@ -256,7 +261,7 @@ class Panel(Gtk.ApplicationWindow):
         scroll = Gtk.EventControllerScroll(propagation_phase=cap,
                                            flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
         scroll.connect("scroll", self.activity)
-        for c in (click, motion, keys, scroll):
+        for c in (click, drag, motion, keys, scroll):
             self.add_controller(c)
 
         for accel, name, cb in (("<Control>q", "quit", lambda *a: app.quit()),
@@ -275,6 +280,8 @@ class Panel(Gtk.ApplicationWindow):
             g = mons.get_item(0).get_geometry()
             self.set_default_size(g.width, g.height)
         self.fullscreen()
+        # from SSH: pkill -USR1 -f /usr/bin/surface-rt-panel  -> the desktop
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: (app.quit(), False)[1])
         GLib.timeout_add_seconds(10, self.tick)
         GLib.timeout_add_seconds(6 * 3600, self.start_sync)
         self.start_sync()
@@ -332,6 +339,12 @@ class Panel(Gtk.ApplicationWindow):
         self.last_activity = time.monotonic()
         return False  # never consume: Home Assistant gets its input as usual
 
+    def on_drag(self, gesture, dx, dy):
+        # a scroll or swipe on the dashboard is not a hold
+        if self.hold_timer and abs(dx) + abs(dy) > 24:
+            GLib.source_remove(self.hold_timer)
+            self.hold_timer = 0
+
     def on_motion(self, ctl, x, y):
         # pointer "motion" also comes from the page under it changing: only
         # count a real move
@@ -342,11 +355,26 @@ class Panel(Gtk.ApplicationWindow):
     def on_press(self, gesture, n, x, y):
         self.activity()
         self.press_at = time.monotonic()
+        self.press_xy = (x, y)
+        # on Home Assistant: hold one spot for 3 seconds to open the menu
+        if self.hold_timer:
+            GLib.source_remove(self.hold_timer)
+        self.hold_timer = GLib.timeout_add(3000, self.on_hold) if self.state == "ha" else 0
         if DEBUG:
             log("press", self.state)
 
+    def on_hold(self):
+        self.hold_timer = 0
+        if self.state == "ha" and self.press_at is not None:
+            self.press_at = None  # this press is used up
+            self.open_menu()
+        return False
+
     def on_release(self, gesture, n, x, y):
         self.activity()
+        if self.hold_timer:
+            GLib.source_remove(self.hold_timer)
+            self.hold_timer = 0
         if self.press_at is None:
             return
         held = time.monotonic() - self.press_at
