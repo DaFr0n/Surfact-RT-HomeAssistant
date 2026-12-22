@@ -105,6 +105,14 @@ The lean session has no on-screen keyboard, but it remembers the login.
 Tip: a dedicated Home Assistant user for the panel, or a dashboard made for
 the screen size (1366×768 on the Surface RT), works best.
 
+## CPU speed (Surface RT)
+
+On a Surface RT with Surface-RT-Nura's packages, Settings and the settings
+page also offer **CPU speed**: 1.4 GHz (normal), 1.5 GHz (boost, tested
+stable, kept after a restart) or 1.6 GHz (experimental, only until the next
+restart, so a bad setting can never stop the tablet booting). It uses the
+`surface-rt-boost` switch, so no password is needed.
+
 ## Settings from your phone or PC
 
 The panel also serves its settings as a web page on your network. The
