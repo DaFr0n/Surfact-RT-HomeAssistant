@@ -126,6 +126,17 @@ guess for a shell. It's plain HTTP, so use it on your home network only;
 `sudo` still asks for the login password. The settings page locks for a
 minute after 5 wrong PINs.
 
+## No passwords from your home network
+
+**No passwords from my home network** (settings page, off by default) opens
+the settings page and the browser terminal without the PIN or terminal
+password for devices with a private (home network) address: 192.168.x.x,
+10.x.x.x, 172.16-31.x.x, and their IPv6 equivalents. Those can't arrive from
+the internet, and the firewall admits the terminal's port only from them. But
+it means every device on your network, guests' phones and smart gadgets
+included, can open a shell on the panel (`sudo` still needs the login
+password).
+
 ## CPU speed (Surface RT)
 
 On a Surface RT with Surface-RT-Nura's packages, Settings and the settings
