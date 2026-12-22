@@ -21,11 +21,11 @@ jobs:
       - name: Build
         run: |
           apk add -q alpine-sdk
-          abuild-keygen -a -n -q
-          # trust our own key, or abuild can't index what it just signed
-          for c in "$HOME" /root; do [ -f "$c/.abuild/abuild.conf" ] && . "$c/.abuild/abuild.conf"; done
-          echo "key: $PACKAGER_PRIVKEY"
-          cp "$PACKAGER_PRIVKEY.pub" /etc/apk/keys/
+          # a throwaway signing key, trusted here so abuild can index the package
+          openssl genrsa -out /tmp/build.rsa 2048
+          openssl rsa -in /tmp/build.rsa -pubout -out /tmp/build.rsa.pub
+          cp /tmp/build.rsa.pub /etc/apk/keys/
+          export PACKAGER_PRIVKEY=/tmp/build.rsa
           cd package
           # every build is a new release, so apk always sees an upgrade
           sed -i "s/^pkgrel=.*/pkgrel=${{ github.run_number }}/" APKBUILD
