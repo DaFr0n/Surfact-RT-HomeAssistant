@@ -14,6 +14,10 @@ Settings: long-press the slideshow for 2 seconds (or Ctrl+, with a keyboard)
 and choose Settings. They are kept in ~/.config/surface-rt-panel/config.ini.
 Keyboard: Ctrl+R reload Home Assistant, Ctrl+P start the slideshow,
 Ctrl+Q exit to the desktop.
+
+"Start at boot" logs in straight to a lean session (surface-rt-panel-session)
+that runs only this window: no desktop, panel or window manager, so all of
+the CPU and memory go to Home Assistant.
 """
 import configparser
 import datetime
@@ -44,9 +48,14 @@ CONFIG = os.path.join(CONFIG_DIR, "config.ini")
 DATA_DIR = os.path.join(GLib.get_user_data_dir(), "surface-rt-panel")
 CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), "surface-rt-panel")
 PHOTOS = os.path.join(CACHE_DIR, "photos")
+# version 1 started the panel inside XFCE; now "Start at boot" uses its own session
 AUTOSTART = os.path.join(GLib.get_user_config_dir(), "autostart", "surface-rt-panel.desktop")
+AUTOLOGIN_CONF = "/etc/lightdm/lightdm.conf.d/60-surface-rt-panel-autologin.conf"
 AUTOLOGIN_REQ = "/run/surface-rt-panel/autologin"
 DEBUG = bool(os.environ.get("SURFACE_RT_PANEL_DEBUG"))
+IN_XFCE = "XFCE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
+# started by the lean panel session (surface-rt-panel-session)
+IN_PANEL_SESSION = os.environ.get("SURFACE_RT_PANEL_SESSION") == "1"
 
 DEFAULTS = {
     "ha_url": "http://homeassistant.local:8123",
@@ -210,6 +219,9 @@ class Panel(Gtk.ApplicationWindow):
         s = self.web.get_settings()
         s.set_hardware_acceleration_policy(WebKit.HardwareAccelerationPolicy.NEVER)
         s.set_enable_developer_extras(False)
+        # less work per frame on this CPU; Home Assistant needs neither
+        s.set_enable_smooth_scrolling(False)
+        s.set_enable_webgl(False)
         self.web.connect("load-failed", self.on_load_failed)
 
         # slideshow: two pictures cross-fading, with a clock
@@ -258,6 +270,10 @@ class Panel(Gtk.ApplicationWindow):
 
         self.keep_screen_on()
         self.load_ha()
+        mons = Gdk.Display.get_default().get_monitors()
+        if mons.get_n_items():  # fills the screen even with no window manager
+            g = mons.get_item(0).get_geometry()
+            self.set_default_size(g.width, g.height)
         self.fullscreen()
         GLib.timeout_add_seconds(10, self.tick)
         GLib.timeout_add_seconds(6 * 3600, self.start_sync)
@@ -273,6 +289,8 @@ class Panel(Gtk.ApplicationWindow):
         xset("s", "noblank")
         xset("dpms", "0", "0", "0")
         xset("+dpms")
+        if not IN_XFCE:
+            return
         try:
             subprocess.run(["xfconf-query", "-c", "xfce4-power-manager", "-n", "-t", "bool",
                             "-p", "/xfce4-power-manager/presentation-mode", "-s", "true"],
@@ -459,7 +477,8 @@ class Panel(Gtk.ApplicationWindow):
                           ("Reload Home Assistant", lambda: (self.load_ha(), self.show_ha())),
                           ("Refresh photos now", self.start_sync),
                           ("Settings", self.open_settings),
-                          ("Exit to desktop", self.get_application().quit)):
+                          ("Switch to the desktop" if IN_PANEL_SESSION else "Exit to desktop",
+                           self.get_application().quit)):
             b = Gtk.Button(label=label, css_classes=["bigbutton"])
             b.connect("clicked", lambda _b, cb=cb: (win.destroy(), cb()))
             box.append(b)
@@ -539,7 +558,7 @@ class Settings(Gtk.Window):
         self.off = add("Screen off from", entry("night_off"))
         self.on = add("Screen on from", entry("night_on"))
         first_run = not os.path.exists(CONFIG)
-        self.boot = add("Start at boot (no login)", Gtk.Switch(active=first_run or os.path.exists(AUTOSTART),
+        self.boot = add("Start at boot (no login)", Gtk.Switch(active=first_run or os.path.exists(AUTOLOGIN_CONF),
                                                                halign=Gtk.Align.START))
 
         btns = Gtk.Box(spacing=8, halign=Gtk.Align.END)
@@ -603,13 +622,8 @@ class Settings(Gtk.Window):
 
 
 def set_boot(on):
-    """Autostart in the desktop session, and log in without a password."""
-    if on:
-        os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
-        with open(AUTOSTART, "w") as f:
-            f.write("[Desktop Entry]\nType=Application\nName=Home Assistant panel\n"
-                    "Exec=surface-rt-panel\nX-GNOME-Autostart-enabled=true\n")
-    elif os.path.exists(AUTOSTART):
+    """Log in without a password, straight into the lean panel session."""
+    if os.path.exists(AUTOSTART):  # from version 1: the session replaces it
         os.unlink(AUTOSTART)
     try:  # applied as root by surface-rt-panel-autologin.path
         with open(AUTOLOGIN_REQ, "w") as f:
@@ -634,6 +648,8 @@ class App(Gtk.Application):
 
     def do_shutdown(self):
         # back on the desktop: let XFCE manage the screen again
+        if not IN_XFCE:
+            return Gtk.Application.do_shutdown(self)
         try:
             subprocess.run(["xfconf-query", "-c", "xfce4-power-manager", "-p",
                             "/xfce4-power-manager/presentation-mode", "-s", "false"],
