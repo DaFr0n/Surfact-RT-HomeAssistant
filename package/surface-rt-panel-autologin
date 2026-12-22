@@ -24,6 +24,7 @@ on)
 	getent group autologin >/dev/null && addgroup "$user" autologin 2>/dev/null
 	echo "automatic login on for $user" ;;
 off)
-	rm -f "$CONF"
+	# an empty user also overrides a panel image's preset (50-...conf)
+	printf '# written by surface-rt-panel ("Start at boot" off)\n[Seat:*]\nautologin-user=\n' > "$CONF"
 	echo "automatic login off" ;;
 esac

@@ -172,7 +172,27 @@ def setup_autostart(cp, user, done):
     done.append("Start at boot: the panel, as %s" % user.pw_name)
 
 
+MARKER = "/var/lib/surface-rt-panel/firstboot-done"
+
+
+def first_run():
+    """Once per install, with or without a setup file: make sure the user that
+    LightDM logs in automatically may do so (some setups need group autologin)."""
+    if os.path.exists(MARKER):
+        return
+    users = set()
+    for f in glob.glob("/etc/lightdm/lightdm.conf.d/*.conf"):
+        for line in open(f, errors="replace"):
+            if line.strip().startswith("autologin-user=") and line.split("=", 1)[1].strip():
+                users.add(line.split("=", 1)[1].strip())
+    for u in users:
+        run(["addgroup", u, "autologin"])
+    os.makedirs(os.path.dirname(MARKER), exist_ok=True)
+    open(MARKER, "w").close()
+
+
 def main():
+    first_run()
     path = find_file()
     if not path:
         return

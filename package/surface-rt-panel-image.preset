@@ -1,0 +1,4 @@
+# surface-rt-panel-image: start the panel's display, the network and Bluetooth
+enable lightdm.service
+enable NetworkManager.service
+enable bluetooth.service
