@@ -25,6 +25,7 @@ import datetime
 import json
 import os
 import base64
+import ctypes
 import html
 import http.server
 import random
@@ -32,6 +33,7 @@ import secrets
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -75,6 +77,9 @@ DEFAULTS = {
     "night": "yes",
     "night_off": "23:00",
     "night_on": "07:00",
+    "ha_source": "web",    # web: draw Home Assistant here; vnc: show a server's browser
+    "vnc_server": "",      # e.g. 192.168.4.10:7914 (a browser container's VNC port)
+    "vnc_password": "",
     "web": "yes",          # settings page on the network
     "web_port": "8780",
     "web_pin": "",         # made at first start; shown in Settings and the menu
@@ -136,6 +141,98 @@ def xset(*args):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+# Minimal DES (encrypt only), for the VNC password file format.
+_PC1 = [57,49,41,33,25,17,9,1,58,50,42,34,26,18,10,2,59,51,43,35,27,19,11,3,60,52,44,36,
+        63,55,47,39,31,23,15,7,62,54,46,38,30,22,14,6,61,53,45,37,29,21,13,5,28,20,12,4]
+_PC2 = [14,17,11,24,1,5,3,28,15,6,21,10,23,19,12,4,26,8,16,7,27,20,13,2,
+        41,52,31,37,47,55,30,40,51,45,33,48,44,49,39,56,34,53,46,42,50,36,29,32]
+_SH = [1,1,2,2,2,2,2,2,1,2,2,2,2,2,2,1]
+_IP = [58,50,42,34,26,18,10,2,60,52,44,36,28,20,12,4,62,54,46,38,30,22,14,6,64,56,48,40,32,24,16,8,
+       57,49,41,33,25,17,9,1,59,51,43,35,27,19,11,3,61,53,45,37,29,21,13,5,63,55,47,39,31,23,15,7]
+_FP = [40,8,48,16,56,24,64,32,39,7,47,15,55,23,63,31,38,6,46,14,54,22,62,30,37,5,45,13,53,21,61,29,
+       36,4,44,12,52,20,60,28,35,3,43,11,51,19,59,27,34,2,42,10,50,18,58,26,33,1,41,9,49,17,57,25]
+_E = [32,1,2,3,4,5,4,5,6,7,8,9,8,9,10,11,12,13,12,13,14,15,16,17,16,17,18,19,20,21,20,21,22,23,24,25,
+      24,25,26,27,28,29,28,29,30,31,32,1]
+_P = [16,7,20,21,29,12,28,17,1,15,23,26,5,18,31,10,2,8,24,14,32,27,3,9,19,13,30,6,22,11,4,25]
+_S = [
+ [14,4,13,1,2,15,11,8,3,10,6,12,5,9,0,7,0,15,7,4,14,2,13,1,10,6,12,11,9,5,3,8,4,1,14,8,13,6,2,11,15,12,9,7,3,10,5,0,15,12,8,2,4,9,1,7,5,11,3,14,10,0,6,13],
+ [15,1,8,14,6,11,3,4,9,7,2,13,12,0,5,10,3,13,4,7,15,2,8,14,12,0,1,10,6,9,11,5,0,14,7,11,10,4,13,1,5,8,12,6,9,3,2,15,13,8,10,1,3,15,4,2,11,6,7,12,0,5,14,9],
+ [10,0,9,14,6,3,15,5,1,13,12,7,11,4,2,8,13,7,0,9,3,4,6,10,2,8,5,14,12,11,15,1,13,6,4,9,8,15,3,0,11,1,2,12,5,10,14,7,1,10,13,0,6,9,8,7,4,15,14,3,11,5,2,12],
+ [7,13,14,3,0,6,9,10,1,2,8,5,11,12,4,15,13,8,11,5,6,15,0,3,4,7,2,12,1,10,14,9,10,6,9,0,12,11,7,13,15,1,3,14,5,2,8,4,3,15,0,6,10,1,13,8,9,4,5,11,12,7,2,14],
+ [2,12,4,1,7,10,11,6,8,5,3,15,13,0,14,9,14,11,2,12,4,7,13,1,5,0,15,10,3,9,8,6,4,2,1,11,10,13,7,8,15,9,12,5,6,3,0,14,11,8,12,7,1,14,2,13,6,15,0,9,10,4,5,3],
+ [12,1,10,15,9,2,6,8,0,13,3,4,14,7,5,11,10,15,4,2,7,12,9,5,6,1,13,14,0,11,3,8,9,14,15,5,2,8,12,3,7,0,4,10,1,13,11,6,4,3,2,12,9,5,15,10,11,14,1,7,6,0,8,13],
+ [4,11,2,14,15,0,8,13,3,12,9,7,5,10,6,1,13,0,11,7,4,9,1,10,14,3,5,12,2,15,8,6,1,4,11,13,12,3,7,14,10,15,6,8,0,5,9,2,6,11,13,8,1,4,10,7,9,5,0,15,14,2,3,12],
+ [13,2,8,4,6,15,11,1,10,9,3,14,5,0,12,7,1,15,13,8,10,3,7,4,12,5,6,11,0,14,9,2,7,11,4,1,9,12,14,2,0,6,10,13,15,3,5,8,2,1,14,7,4,10,8,13,15,12,9,0,3,5,6,11]]
+
+def _perm(v, table, n):
+    return sum(((v >> (n - t)) & 1) << (len(table) - 1 - i) for i, t in enumerate(table))
+
+def des_encrypt(key8, block8):
+    k = _perm(int.from_bytes(key8, "big"), _PC1, 64)
+    c, d = k >> 28, k & 0xFFFFFFF
+    keys = []
+    for s in _SH:
+        c = ((c << s) | (c >> (28 - s))) & 0xFFFFFFF
+        d = ((d << s) | (d >> (28 - s))) & 0xFFFFFFF
+        keys.append(_perm((c << 28) | d, _PC2, 56))
+    b = _perm(int.from_bytes(block8, "big"), _IP, 64)
+    l, r = b >> 32, b & 0xFFFFFFFF
+    for kk in keys:
+        x = _perm(r, _E, 32) ^ kk
+        out = 0
+        for i in range(8):
+            six = (x >> (42 - 6 * i)) & 0x3F
+            row = ((six & 0x20) >> 4) | (six & 1)
+            out = (out << 4) | _S[i][row * 16 + ((six >> 1) & 0xF)]
+        l, r = r, l ^ _perm(out, _P, 32)
+    return _perm((r << 32) | l, _FP, 64).to_bytes(8, "big")
+
+def vnc_password_file(pw):
+    """The 8-byte obfuscated form vncpasswd writes (VNC's fixed DES key)."""
+    return des_encrypt(bytes.fromhex("e84ad660c4721ae0"), pw.encode()[:8].ljust(8, b"\0"))
+
+
+class XIdle:
+    """Milliseconds since the last input anywhere on the X display, so the
+    screensaver also counts touches that go to the VNC viewer."""
+    class _Info(ctypes.Structure):
+        _fields_ = [("window", ctypes.c_ulong), ("state", ctypes.c_int), ("kind", ctypes.c_int),
+                    ("til_or_since", ctypes.c_ulong), ("idle", ctypes.c_ulong),
+                    ("event_mask", ctypes.c_ulong)]
+
+    def __init__(self):
+        self.ok = False
+        try:
+            x = ctypes.CDLL("libX11.so.6")
+            self.xss = ctypes.CDLL("libXss.so.1")
+            x.XOpenDisplay.restype = ctypes.c_void_p
+            x.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+            x.XDefaultRootWindow.restype = ctypes.c_ulong
+            self.xss.XScreenSaverAllocInfo.restype = ctypes.POINTER(self._Info)
+            self.xss.XScreenSaverQueryInfo.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                                       ctypes.POINTER(self._Info)]
+            self.dpy = x.XOpenDisplay(None)
+            self.root = x.XDefaultRootWindow(self.dpy)
+            self.info = self.xss.XScreenSaverAllocInfo()
+            self.ok = bool(self.dpy) and bool(self.info)
+        except (OSError, AttributeError) as e:
+            log("no X idle time (%s); only taps on the panel count" % e)
+
+    def seconds(self):
+        if not self.ok or not self.xss.XScreenSaverQueryInfo(self.dpy, self.root, self.info):
+            return None
+        return self.info.contents.idle / 1000.0
+
+
+def vnc_target(server):
+    """'host:port' as the user types it -> TigerVNC's 'host::port'."""
+    server = server.strip()
+    if "::" in server or server.count(":") != 1:
+        return server
+    host, port = server.rsplit(":", 1)
+    return "%s::%s" % (host, port) if port.isdigit() else server
 
 
 # --- Immich ------------------------------------------------------------------
@@ -224,19 +321,17 @@ class Panel(Gtk.ApplicationWindow):
         self.night_reloaded = False
         self.dialogs = []          # menu or settings open: no screensaver
         self.hold_timer = 0
-
-        os.makedirs(DATA_DIR, exist_ok=True)
-        session = WebKit.NetworkSession.new(DATA_DIR, os.path.join(CACHE_DIR, "web"))
-        session.get_cookie_manager().set_persistent_storage(
-            os.path.join(DATA_DIR, "cookies.sqlite"), WebKit.CookiePersistentStorage.SQLITE)
-        self.web = WebKit.WebView(network_session=session)
-        s = self.web.get_settings()
-        s.set_hardware_acceleration_policy(WebKit.HardwareAccelerationPolicy.NEVER)
-        s.set_enable_developer_extras(False)
-        # less work per frame on this CPU; Home Assistant needs neither
-        s.set_enable_smooth_scrolling(False)
-        s.set_enable_webgl(False)
-        self.web.connect("load-failed", self.on_load_failed)
+        # vnc: Home Assistant runs in a browser on a server; we show its screen
+        # with a VNC viewer and appear on top only for photos, night and menus
+        self.vnc = self.cfg.get("ha_source") == "vnc"
+        self.viewer_pid = None
+        self.quitting = False
+        self.xidle = XIdle() if self.vnc else None
+        if self.vnc:
+            self.web = Gtk.Label(label="Connecting to Home Assistant…", wrap=True,
+                                 justify=Gtk.Justification.CENTER, css_classes=["message", "slideshow"])
+        else:
+            self.web = self.make_web_view()
 
         # slideshow: two pictures cross-fading, with a clock
         self.pics = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
@@ -254,7 +349,7 @@ class Panel(Gtk.ApplicationWindow):
 
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
                                transition_duration=600)
-        self.stack.add_named(self.web, "ha")
+        self.stack.add_named(self.web, "ha")  # web view, or a note in vnc mode
         self.stack.add_named(show, "photos")
         self.set_child(self.stack)
 
@@ -285,7 +380,10 @@ class Panel(Gtk.ApplicationWindow):
             app.set_accels_for_action("app." + name, [accel])
 
         self.keep_screen_on()
-        self.load_ha()
+        if self.vnc:
+            GLib.idle_add(self.start_viewer)
+        else:
+            self.load_ha()
         mons = Gdk.Display.get_default().get_monitors()
         if mons.get_n_items():  # fills the screen even with no window manager
             g = mons.get_item(0).get_geometry()
@@ -298,6 +396,102 @@ class Panel(Gtk.ApplicationWindow):
         self.start_sync()
         if not os.path.exists(CONFIG):
             GLib.idle_add(self.open_settings)
+
+    def make_web_view(self):
+        os.makedirs(DATA_DIR, exist_ok=True)
+        session = WebKit.NetworkSession.new(DATA_DIR, os.path.join(CACHE_DIR, "web"))
+        session.get_cookie_manager().set_persistent_storage(
+            os.path.join(DATA_DIR, "cookies.sqlite"), WebKit.CookiePersistentStorage.SQLITE)
+        web = WebKit.WebView(network_session=session)
+        s = web.get_settings()
+        s.set_hardware_acceleration_policy(WebKit.HardwareAccelerationPolicy.NEVER)
+        s.set_enable_developer_extras(False)
+        # less work per frame on this CPU; Home Assistant needs neither
+        s.set_enable_smooth_scrolling(False)
+        s.set_enable_webgl(False)
+        web.connect("load-failed", self.on_load_failed)
+        return web
+
+    # VNC viewer (Home Assistant from a server) --------------------------------
+    def start_viewer(self):
+        server = self.cfg.get("vnc_server", "").strip()
+        if not server:
+            self.web.set_label("Set the server's VNC address in Settings\n"
+                               "(hold a finger on the screen for 3 seconds).")
+            return False
+        args = ["vncviewer", "-FullScreen", "-AlertOnFatalError=0", "-RemoteResize=0",
+                "-Shared=1", "-AcceptClipboard=0", "-SendClipboard=0", "-SendPrimary=0",
+                "-SetPrimary=0", "-DotWhenNoCursor=0",
+                # no keyboard/pointer grab, so our photo screen on top gets the taps
+                "-FullscreenSystemKeys=0"]
+        pw = self.cfg.get("vnc_password", "")
+        if pw:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            path = os.path.join(CONFIG_DIR, "vnc.passwd")
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(vnc_password_file(pw))
+            args += ["-PasswordFile", path]
+        args.append(vnc_target(server))
+        try:
+            pid = GLib.spawn_async(args, flags=GLib.SpawnFlags.SEARCH_PATH |
+                                   GLib.SpawnFlags.DO_NOT_REAP_CHILD)[0]
+        except GLib.Error as e:
+            self.web.set_label("Can't start the VNC viewer: %s\n"
+                               "Install it with: sudo apk add tigervnc-client" % e.message)
+            return False
+        self.viewer_pid = pid
+        self.viewer_started = time.monotonic()
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, self.viewer_exited)
+        log("VNC viewer started for", server)
+        # once it has had time to connect, step aside unless we have work
+        GLib.timeout_add(2500, self.step_aside)
+        return False
+
+    def step_aside(self):
+        if self.vnc and self.state == "ha" and self.viewer_pid and not self.dialogs:
+            self.set_visible(False)
+        return False
+
+    def viewer_exited(self, pid, status):
+        GLib.spawn_close_pid(pid)
+        if pid != self.viewer_pid:
+            return
+        self.viewer_pid = None
+        if self.quitting:
+            return
+        log("VNC viewer ended (status %d); reconnecting" % status)
+        self.web.set_label("Reconnecting to Home Assistant…\n" + self.cfg.get("vnc_server", ""))
+        if self.state == "ha":
+            self.stack.set_visible_child_name("ha")
+            self.present()
+        # it had been running: retry quickly; it failed straight away (server
+        # rebooting, Wi-Fi down, wrong password): retry every 10 s
+        was_up = time.monotonic() - getattr(self, "viewer_started", 0) > 30
+        GLib.timeout_add_seconds(3 if was_up else 10, self.start_viewer)
+
+    def stop_viewer(self):
+        if self.viewer_pid:
+            try:
+                os.kill(self.viewer_pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+    def restart_panel(self):
+        """Start again with new settings (switching between web and vnc)."""
+        self.quitting = True
+        self.stop_viewer()
+        for _ in range(20):  # let the viewer close, so nothing is left behind
+            if not self.viewer_pid:
+                break
+            try:
+                if os.waitpid(self.viewer_pid, os.WNOHANG)[0]:
+                    break
+            except ChildProcessError:
+                break
+            time.sleep(0.1)
+        log("restarting for the new settings")
+        os.execv(sys.executable, [sys.executable] + sys.argv)
 
     # screen and power --------------------------------------------------------
     def keep_screen_on(self):
@@ -321,7 +515,9 @@ class Panel(Gtk.ApplicationWindow):
         self.state = "off"
         self.stop_photos()
         self.stack.set_visible_child_name("photos")
-        if not self.night_reloaded:  # a fresh dashboard every day, unseen
+        if self.vnc:
+            self.present()  # our dark window takes the wake-up touch
+        elif not self.night_reloaded:  # a fresh dashboard every day, unseen
             self.night_reloaded = True
             self.load_ha()
         xset("dpms", "force", "off")
@@ -332,6 +528,12 @@ class Panel(Gtk.ApplicationWindow):
 
     # Home Assistant ----------------------------------------------------------
     def load_ha(self):
+        if self.vnc:  # "reload" = reconnect the viewer
+            if self.viewer_pid:
+                self.stop_viewer()  # viewer_exited starts it again
+            else:
+                self.start_viewer()
+            return
         self.web.load_uri(self.cfg["ha_url"])
 
     def on_load_failed(self, web, event, uri, error):
@@ -343,6 +545,10 @@ class Panel(Gtk.ApplicationWindow):
         self.state = "ha"
         self.stop_photos()
         self.stack.set_visible_child_name("ha")
+        if self.vnc:
+            if self.viewer_pid and not self.dialogs:
+                self.set_visible(False)  # the viewer underneath is Home Assistant
+            return
         self.web.grab_focus()
 
     # input -------------------------------------------------------------------
@@ -416,6 +622,10 @@ class Panel(Gtk.ApplicationWindow):
         if self.dialogs:
             self.last_activity = time.monotonic()
         idle = time.monotonic() - self.last_activity
+        if self.vnc and self.xidle:
+            xi = self.xidle.seconds()  # touches that went to the VNC viewer
+            if xi is not None:
+                idle = min(idle, xi)
         night = is_night(self.cfg)
         if DEBUG:
             log("tick", self.state, "idle %.0f" % idle, "night", night, "dialogs", len(self.dialogs))
@@ -460,6 +670,8 @@ class Panel(Gtk.ApplicationWindow):
 
     def show_photos(self):
         self.state = "photos"
+        if self.vnc:
+            self.present()
         self.set_focus(None)
         self.clock.set_label(datetime.datetime.now().strftime("%H:%M"))
         self.stack.set_visible_child_name("photos")
@@ -513,7 +725,8 @@ class Panel(Gtk.ApplicationWindow):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                       margin_top=24, margin_bottom=24, margin_start=24, margin_end=24)
         for label, cb in (("Back to Home Assistant", self.show_ha),
-                          ("Reload Home Assistant", lambda: (self.load_ha(), self.show_ha())),
+                          ("Reconnect to Home Assistant" if self.vnc else "Reload Home Assistant",
+                           lambda: (self.load_ha(), self.show_ha())),
                           ("Refresh photos now", self.start_sync),
                           ("Settings", self.open_settings),
                           self.leave_item()):
@@ -554,7 +767,12 @@ class Panel(Gtk.ApplicationWindow):
         merged.update(values)
         save_config(merged)
         self.cfg = load_config()
-        if old.get("ha_url") != self.cfg["ha_url"]:
+        if old.get("ha_source", "web") != self.cfg.get("ha_source", "web"):
+            GLib.idle_add(self.restart_panel)  # web <-> vnc: start afresh
+            return
+        if self.vnc and any(old.get(k) != self.cfg.get(k) for k in ("vnc_server", "vnc_password")):
+            self.load_ha()  # reconnect with the new server or password
+        if not self.vnc and old.get("ha_url") != self.cfg["ha_url"]:
             self.load_ha()
         if any(old.get(k) != self.cfg[k] for k in ("immich_url", "immich_key", "album_id")):
             self.start_sync()
@@ -588,7 +806,14 @@ class Settings(Gtk.Window):
             e = Gtk.Entry(text=cfg.get(key, ""), **kw)
             return e
 
-        self.ha = add("Home Assistant address", entry("ha_url"))
+        self.source = add("Home Assistant is drawn by", Gtk.DropDown.new_from_strings(
+            ["a server (VNC): fastest", "this tablet (its own web view)"]))
+        self.source.set_selected(0 if cfg.get("ha_source") == "vnc" else 1)
+        self.vnc_server = add("Server's VNC address", entry("vnc_server",
+                              placeholder_text="e.g. 192.168.4.10:7914"))
+        self.vnc_pw = add("VNC password", Gtk.Entry(visibility=False,
+                          placeholder_text="unchanged" if cfg.get("vnc_password") else "none"))
+        self.ha = add("Home Assistant address (tablet mode)", entry("ha_url"))
         self.im = add("Immich address", entry("immich_url", placeholder_text="http://192.168.1.10:2283"))
         self.key = add("Immich API key", entry("immich_key", visibility=False,
                                                placeholder_text="Immich: Account Settings > API Keys"))
@@ -669,6 +894,8 @@ class Settings(Gtk.Window):
         names = getattr(self, "album_names", None)
         album_name = names[sel] if names and album_id else self.panel.cfg.get("album_name", "")
         values = {
+            "ha_source": "vnc" if self.source.get_selected() == 0 else "web",
+            "vnc_server": self.vnc_server.get_text().strip(),
             "ha_url": self.ha.get_text().strip() or DEFAULTS["ha_url"],
             "immich_url": self.im.get_text().strip(),
             "immich_key": self.key.get_text().strip(),
@@ -680,6 +907,8 @@ class Settings(Gtk.Window):
             "night_off": self.off.get_text().strip() or "23:00",
             "night_on": self.on.get_text().strip() or "07:00",
         }
+        if self.vnc_pw.get_text():
+            values["vnc_password"] = self.vnc_pw.get_text()
         set_boot(self.boot.get_active())
         self.panel.apply_settings(values)
         self.destroy()
@@ -707,7 +936,10 @@ def local_ip():
 
 
 WEB_FIELDS = [  # key, label, kind
-    ("ha_url", "Home Assistant address", "text"),
+    ("ha_source", "Home Assistant is drawn by", "source"),
+    ("vnc_server", "Server's VNC address (server mode), e.g. 192.168.4.10:7914", "text"),
+    ("vnc_password", "VNC password (leave empty to keep the current one)", "secret"),
+    ("ha_url", "Home Assistant address (tablet mode)", "text"),
     ("immich_url", "Immich address", "text"),
     ("immich_key", "Immich API key (leave empty to keep the current one)", "secret"),
     ("album_id", "Screensaver album", "album"),
@@ -769,6 +1001,13 @@ class WebSettings(http.server.BaseHTTPRequestHandler):
                     key, " checked" if cfg.get(key) == "yes" else "", label))
                 continue
             out.append("<label>%s</label>" % label)
+            if kind == "source":
+                cur = cfg.get(key, "web")
+                out.append("<select name=%s>%s</select>" % (key, "".join(
+                    '<option value="%s"%s>%s</option>' % (v2, " selected" if v2 == cur else "", t)
+                    for v2, t in (("vnc", "a server (VNC): fastest"),
+                                  ("web", "this tablet (its own web view)")))))
+                continue
             if kind == "album":
                 opts = "".join('<option value="%s"%s>%s (%d)</option>' % (
                     html.escape(i), " selected" if i == cfg.get(key) else "", html.escape(n), c)
@@ -820,6 +1059,9 @@ class WebSettings(http.server.BaseHTTPRequestHandler):
                     values[key] = v
             elif kind == "number":
                 if v.isdigit() and int(v) > 0:
+                    values[key] = v
+            elif kind == "source":
+                if v in ("web", "vnc"):
                     values[key] = v
             elif kind == "album":
                 if v:
@@ -877,6 +1119,10 @@ class App(Gtk.Application):
         start_web(panel)
 
     def do_shutdown(self):
+        win = self.get_active_window()
+        if isinstance(win, Panel):
+            win.quitting = True
+            win.stop_viewer()
         # back on the desktop: let XFCE manage the screen again
         if not IN_XFCE:
             return Gtk.Application.do_shutdown(self)

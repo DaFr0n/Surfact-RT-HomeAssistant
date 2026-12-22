@@ -28,6 +28,32 @@ any Alpine-based system with an X11 desktop.
   taskbar, applets or window manager. All of the CPU and memory go to Home
   Assistant. **Switch to the desktop** in the menu opens the normal desktop.
 
+## Fastest: let a server draw Home Assistant
+
+Home Assistant's interface is heavy for an old tablet's CPU. If you have an
+always-on server with Docker (Unraid, a NAS, a mini PC), let it run the
+browser and have the panel show its screen over VNC. Taps go back the same
+way. It feels as fast as the server, custom cards included, and the panel's
+photo screensaver, night screen-off and menu work as before.
+
+1. **On the server**, run [jlesage/firefox](https://github.com/jlesage/docker-firefox)
+   (Unraid: Apps → "Firefox" by Djoss) with:
+   - `DISPLAY_WIDTH` / `DISPLAY_HEIGHT`: the tablet's screen, e.g. `1366` / `768`
+   - `FF_OPEN_URL`: your panel dashboard, e.g. `http://192.168.4.190:8123/my-panel/0`
+   - `FF_KIOSK`: `1` (after you've logged in once), to hide the browser bars
+   - `VNC_PASSWORD`: a password (add it as a variable if the template lacks it)
+   - note the host port mapped to the container's VNC port 5900 (e.g. `7914`)
+2. Open the container's web page (its 5800 port, e.g. `http://server:7814`) once
+   and log in to Home Assistant there, ticking *Keep me logged in*.
+3. **On the panel**, in Settings or on the settings page: *Home Assistant is
+   drawn by* → **a server (VNC)**, the server's VNC address (e.g.
+   `192.168.4.10:7914`) and the VNC password.
+
+The panel reconnects by itself if the server or Wi-Fi goes away. In this mode
+the tablet doesn't load a web engine at all. Dragging to scroll may select
+text instead (VNC sends a mouse); a dashboard that fits the screen, or uses
+tabs, avoids that.
+
 ## Install
 
 Download the `.apk` from the [latest release](../../releases/latest), then:
