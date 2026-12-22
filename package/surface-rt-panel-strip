@@ -6,8 +6,9 @@
 #   sudo surface-rt-panel-strip --apply   removes it
 #
 # Kept: the kernel and drivers, Wi-Fi (NetworkManager), Bluetooth, sound,
-# SSH, the display server, LightDM (it only starts the panel session, then
-# idles) and the panel. Removed: the XFCE desktop and its apps, tray applets,
+# SSH, the firewall, logins (logind, console), the display server, LightDM
+# (it only starts the panel session, then idles), Nura's base system
+# settings and the panel. Removed: the XFCE desktop and its apps, tray applets,
 # the on-screen keyboard, browsers, themes and wallpapers.
 #
 # To get a desktop back later:  sudo apk add postmarketos-ui-xfce4
@@ -44,7 +45,11 @@ for p in \
 	gst-plugins-base gst-plugins-good gst-plugin-pipewire \
 	openssh openssh-server sudo-rs nano \
 	font-dejavu adwaita-icon-theme \
-	dbus systemd \
+	dbus systemd systemd-logind \
+	agetty shadow util-linux procps-ng iproute2 wireless-regdb \
+	nftables postmarketos-base-nftables postmarketos-config-nftables \
+	postmarketos-config-nftables-networkmanager openssh-nftrules \
+	postmarketos-base-ui \
 	surface-rt-tweaks surface-rt-panel; do
 	installed "$p" && keep="$keep $p"
 done
