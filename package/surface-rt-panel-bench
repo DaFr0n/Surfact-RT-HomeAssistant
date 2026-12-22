@@ -10,6 +10,7 @@ Run it from SSH while the panel is up (it opens its own window on top):
                                       # (e.g. another dashboard), to compare
     surface-rt-panel-bench --events   # which Home Assistant entities update
                                       # most often, and the CPU they cost
+                                      # (--minutes N to listen longer)
 
 For each variant it loads the dashboard in a fresh web engine, using a copy
 of the panel's login and cache, and reports:
@@ -64,12 +65,13 @@ EVENTS_JS = """
         .map(function(k){return [k,counts[k]]});
       document.title='events:'+JSON.stringify({secs:secs,total:n,
         entities:Object.keys(ha.hass.states).length,top:top});
-    }, 60000);
+    }, LISTEN_MS);
   });
 })();"""
 
 
-def child(url, data_dir, cache_dir, accel, out, mode="speed"):
+def child(url, data_dir, cache_dir, accel, out, mode="speed", listen_s="60"):
+    listen_s = float(listen_s)
     os.environ.setdefault("GSK_RENDERER", "cairo")
     import gi
     gi.require_version("Gtk", "4.0")
@@ -138,8 +140,8 @@ def child(url, data_dir, cache_dir, accel, out, mode="speed"):
             if ev == WebKit.LoadEvent.FINISHED and state["loaded"] is None:
                 state["loaded"] = time.monotonic() - t0
 
-        def on_fail(*_a):
-            GLib.idle_add(finish, "page didn't load")
+        def on_fail(_w, _ev, uri, err):
+            GLib.idle_add(finish, "page didn't load (%s)" % err.message)
             return False
         web.connect("load-changed", on_load)
         web.connect("load-failed", on_fail)
@@ -166,7 +168,8 @@ def child(url, data_dir, cache_dir, accel, out, mode="speed"):
             res["load_s"] = round(state["loaded"], 1)
             state["i0"] = (now, cpu)
             if mode == "events":
-                web.evaluate_javascript(EVENTS_JS, -1, None, None, None, None, None)
+                web.evaluate_javascript(EVENTS_JS.replace("LISTEN_MS", str(int(listen_s * 1000))),
+                                        -1, None, None, None, None, None)
                 GLib.timeout_add(1000, poll_events)
             else:
                 GLib.timeout_add(15000, idle_done)
@@ -180,7 +183,7 @@ def child(url, data_dir, cache_dir, accel, out, mode="speed"):
                 res["idle_cpu"] = round(100 * (c1 - ci) / (t1 - ti))
                 res["events"] = json.loads(title[7:])
                 return finish()
-            if time.monotonic() - state["i0"][0] > 90:
+            if time.monotonic() - state["i0"][0] > listen_s + 30:
                 return finish("couldn't listen to Home Assistant events")
             return True
         GLib.timeout_add(1000, settle)
@@ -272,6 +275,9 @@ def main():
     if "--url" in sys.argv or "--events" in sys.argv:
         variants = variants[:1]  # just the panel's own settings
     mode = "events" if "--events" in sys.argv else "speed"
+    listen_s = 60
+    if "--minutes" in sys.argv:
+        listen_s = 60 * float(sys.argv[sys.argv.index("--minutes") + 1])
 
     tmp = tempfile.mkdtemp(prefix="panel-bench-")
     src_data = os.path.join(home, ".local/share/surface-rt-panel")
@@ -281,7 +287,7 @@ def main():
     if mode != "events":
         print("%-22s %6s %7s %8s %6s %9s" % ("variant", "page s", "ready s", "idle cpu", "fps", "draw cpu"))
     else:
-        print("Listening to Home Assistant for 60 seconds once the dashboard is up...")
+        print("Listening to Home Assistant for %d seconds once the dashboard is up..." % listen_s)
     try:
         for v in variants:
             name, env, accel = v[:3]
@@ -301,7 +307,8 @@ def main():
             e = dict(os.environ, **env)
             try:
                 subprocess.run([sys.executable, os.path.abspath(__file__), "--child",
-                                url, data, cache, accel, out, mode], env=e, timeout=240,
+                                url, data, cache, accel, out, mode, str(listen_s)], env=e,
+                               timeout=listen_s + 200,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 r = json.load(open(out))
             except (subprocess.TimeoutExpired, OSError, ValueError):
@@ -333,6 +340,6 @@ def main():
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--child":
-        child(*sys.argv[2:8])
+        child(*sys.argv[2:9])
     else:
         main()
