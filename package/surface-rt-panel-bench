@@ -10,8 +10,10 @@ Run it from SSH while the panel is up (it opens its own window on top):
 For each variant it loads the dashboard in a fresh web engine, using a copy
 of the panel's login and cache, and reports:
 
-  ready s   seconds from opening the page until the CPU settles (dashboard drawn)
-  ready cpu CPU seconds spent getting there (lower = less work)
+  page s    seconds until the page has loaded
+  ready s   seconds until the CPU settles (dashboard drawn); "busy" if it never
+            settles because something on the dashboard keeps redrawing
+  idle cpu  CPU use with nobody touching it, over 15 seconds (100% = 1 core)
   fps       full-screen frames per second the drawing can deliver
   draw cpu  CPU use while drawing those frames (400% = all 4 cores)
 
@@ -123,21 +125,31 @@ def child(url, data_dir, cache_dir, accel, out):
             lt, lc = state["last"]
             state["last"] = (now, cpu)
             busy = (cpu - lc) / max(now - lt, 1e-3)
-            if state["loaded"] is not None and busy < 0.15:
+            if state["loaded"] is not None and busy < 0.40:
                 state["quiet"] += 1
             else:
                 state["quiet"] = 0
             if state["quiet"] >= 3:  # 3 s calm: the dashboard is drawn
-                res["load_s"] = round(state["loaded"], 1)
                 res["ready_s"] = round(now - t0 - 3, 1)
-                res["ready_cpu"] = round(cpu - c0, 1)
-                GLib.timeout_add(500, frames)
+            elif now - t0 > 90 and state["loaded"] is not None:
+                res["ready_s"] = None  # never calm: something keeps redrawing
+            elif now - t0 > 120:
+                finish("page didn't finish loading in 120 s")
                 return False
-            if now - t0 > 120:
-                finish("not ready after 120 s")
-                return False
-            return True
+            else:
+                return True
+            res["load_s"] = round(state["loaded"], 1)
+            state["i0"] = (now, cpu)
+            GLib.timeout_add(15000, idle_done)
+            return False
         GLib.timeout_add(1000, settle)
+
+        def idle_done():
+            t1, c1 = time.monotonic(), tree_cpu()
+            ti, ci = state["i0"]
+            res["idle_cpu"] = round(100 * (c1 - ci) / (t1 - ti))
+            frames()
+            return False
 
         def frames():
             # a full-screen layer over the dashboard that changes every frame:
@@ -217,7 +229,7 @@ def main():
     src_cache = os.path.join(home, ".cache/surface-rt-panel/web")
     print("Dashboard:", url)
     print("Each test loads it fresh; the screen shows it while measuring.\n")
-    print("%-22s %7s %9s %6s %9s" % ("variant", "ready s", "ready cpu", "fps", "draw cpu"))
+    print("%-22s %6s %7s %8s %6s %9s" % ("variant", "page s", "ready s", "idle cpu", "fps", "draw cpu"))
     try:
         for v in variants:
             name, env, accel = v[:3]
@@ -247,8 +259,9 @@ def main():
             if r.get("error"):
                 print("%-22s  failed: %s" % (name, r["error"]))
             else:
-                print("%-22s %7.1f %9.1f %6.1f %8d%%" % (
-                    name, r["ready_s"], r["ready_cpu"], r["fps"], r["draw_cpu"]))
+                ready = "busy" if r["ready_s"] is None else "%.1f" % r["ready_s"]
+                print("%-22s %6.1f %7s %7d%% %6.1f %8d%%" % (
+                    name, r["load_s"], ready, r["idle_cpu"], r["fps"], r["draw_cpu"]))
             sys.stdout.flush()
     finally:
         if emc_orig is not None:
