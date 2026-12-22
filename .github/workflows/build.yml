@@ -22,7 +22,7 @@ jobs:
         run: |
           apk add -q alpine-sdk
           abuild-keygen -a -n -q
-          cp ~/.abuild/*.rsa.pub /etc/apk/keys/
+          find / -path "*/.abuild/*.rsa.pub" -exec cp {} /etc/apk/keys/ \; 2>/dev/null; ls /etc/apk/keys | tail -2
           cd package
           # every build is a new release, so apk always sees an upgrade
           sed -i "s/^pkgrel=.*/pkgrel=${{ github.run_number }}/" APKBUILD
