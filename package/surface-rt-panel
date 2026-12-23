@@ -85,6 +85,7 @@ DEFAULTS = {
     "album_name": "",
     "idle_minutes": "15",
     "photo_seconds": "20",
+    "photo_fit": "auto",   # auto | fill | blur | fit: how photos meet the screen's shape
     "night": "yes",
     "night_off": "23:00",
     "night_on": "07:00",
@@ -375,6 +376,48 @@ def set_cpu_mode(mode):
         log("CPU speed:", mode)
     except OSError as e:
         log("can't change the CPU speed:", e)
+
+
+PHOTO_FITS = [("auto", "Auto: fill when nearly widescreen, else blurred background"),
+              ("blur", "Blurred background: whole photo, no black bars"),
+              ("fill", "Fill the screen: crops the edges"),
+              ("fit", "Fit: whole photo, black bars")]
+
+
+def compose_photo(pb, w, h, mode):
+    """The photo as a w x h screen image. fill crops to the screen's shape;
+    blur puts the whole photo over a blurred, darkened copy of itself (cheap:
+    shrunk to a few dozen pixels and stretched back); fit returns it scaled to
+    fit (the window shows black around it); auto fills when the photo is
+    within about 12% of the screen's shape, else blurs."""
+    iw, ih = pb.get_width(), pb.get_height()
+    if iw < 1 or ih < 1:
+        return pb
+    shape = (iw / ih) / (w / h)
+    if mode == "auto":
+        mode = "fill" if 0.88 <= shape <= 1.14 else "blur"
+    interp = GdkPixbuf.InterpType.BILINEAR
+    cover = max(w / iw, h / ih)
+    cw, ch = max(w, round(iw * cover)), max(h, round(ih * cover))
+
+    def crop(big):
+        return big.new_subpixbuf((big.get_width() - w) // 2, (big.get_height() - h) // 2, w, h).copy()
+
+    if mode == "fill":
+        return crop(pb.scale_simple(cw, ch, interp))
+    fit = min(w / iw, h / ih)
+    fw, fh = max(1, round(iw * fit)), max(1, round(ih * fit))
+    fg = pb.scale_simple(fw, fh, interp)
+    if mode != "blur":
+        return fg
+    tiny = pb.scale_simple(max(1, cw // 40), max(1, ch // 40), interp)
+    bg = crop(tiny.scale_simple(cw, ch, interp))
+    out = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, w, h)
+    out.fill(0x000000ff)
+    bg.composite(out, 0, 0, w, h, 0, 0, 1, 1, interp, 110)  # darkened: ~43% of the blur
+    fg.composite(out, (w - fw) // 2, (h - fh) // 2, fw, fh, (w - fw) // 2, (h - fh) // 2,
+                 1, 1, interp, 255)
+    return out
 
 
 # --- Immich ------------------------------------------------------------------
@@ -901,8 +944,9 @@ class Panel(Gtk.ApplicationWindow):
 
     def _decode(self, path, w, h):
         try:
-            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, w, h, True)
+            pb = GdkPixbuf.Pixbuf.new_from_file(path)  # previews are ~1440 px: cheap
             pb = pb.apply_embedded_orientation() or pb
+            pb = compose_photo(pb, w, h, self.cfg.get("photo_fit", "auto"))
         except GLib.Error as e:
             log("can't show", os.path.basename(path), e.message)
             return
@@ -1144,6 +1188,9 @@ class Settings(Gtk.Window):
 
         self.idle = add("Photos after (minutes untouched)", Gtk.SpinButton.new_with_range(1, 120, 1))
         self.idle.set_value(int(cfg.get("idle_minutes", "15") or 15))
+        self.fitmode = add("Photo display", Gtk.DropDown.new_from_strings([t for _m, t in PHOTO_FITS]))
+        self.fitmode.set_selected([m for m, _t in PHOTO_FITS].index(cfg.get("photo_fit", "auto"))
+                                  if cfg.get("photo_fit", "auto") in [m for m, _t in PHOTO_FITS] else 0)
         self.secs = add("Seconds per photo", Gtk.SpinButton.new_with_range(5, 600, 5))
         self.secs.set_value(int(cfg.get("photo_seconds", "20") or 20))
         self.night = add("Screen off at night", Gtk.Switch(active=cfg.get("night") == "yes",
@@ -1220,6 +1267,7 @@ class Settings(Gtk.Window):
             "album_name": album_name,
             "idle_minutes": str(int(self.idle.get_value())),
             "photo_seconds": str(int(self.secs.get_value())),
+            "photo_fit": PHOTO_FITS[self.fitmode.get_selected()][0],
             "night": "yes" if self.night.get_active() else "no",
             "night_off": self.off.get_text().strip() or "23:00",
             "night_on": self.on.get_text().strip() or "07:00",
@@ -1278,6 +1326,7 @@ WEB_FIELDS = [  # key, label, kind
     ("album_id", "Screensaver album", "album"),
     ("idle_minutes", "Photos after (minutes untouched)", "number"),
     ("photo_seconds", "Seconds per photo", "number"),
+    ("photo_fit", "Photo display", "fitmode"),
     ("night", "Screen off at night", "check"),
     ("night_off", "Screen off from (HH:MM)", "text"),
     ("night_on", "Screen on from (HH:MM)", "text"),
@@ -1363,6 +1412,12 @@ class WebSettings(http.server.BaseHTTPRequestHandler):
                 out.append('<label><input type=checkbox name=%s value=yes%s>%s</label>' % (
                     key, " checked" if cfg.get(key) == "yes" else "", label))
                 continue
+            if kind == "fitmode":
+                cur = cfg.get(key, "auto")
+                out.append("<label>%s</label><select name=%s>%s</select>" % (label, key, "".join(
+                    '<option value="%s"%s>%s</option>' % (m, " selected" if m == cur else "", t)
+                    for m, t in PHOTO_FITS)))
+                continue
             if kind == "cpu":
                 if cpu_available():
                     cur = cpu_mode()
@@ -1444,6 +1499,9 @@ class WebSettings(http.server.BaseHTTPRequestHandler):
                     values[key] = v
             elif kind == "number":
                 if v.isdigit() and int(v) > 0:
+                    values[key] = v
+            elif kind == "fitmode":
+                if v in [m for m, _t in PHOTO_FITS]:
                     values[key] = v
             elif kind == "cpu":
                 if v and cpu_available():
