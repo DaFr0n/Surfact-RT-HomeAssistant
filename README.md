@@ -105,6 +105,20 @@ The lean session has no on-screen keyboard, but it remembers the login.
 Tip: a dedicated Home Assistant user for the panel, or a dashboard made for
 the screen size (1366×768 on the Surface RT), works best.
 
+## Photo display
+
+Most photos are 3:2 or 4:3 even when taken horizontally, and the Surface's
+screen is 16:9, so a whole photo leaves bars at the sides. **Photo display**
+(Settings, settings page) chooses how to handle it:
+
+- **Auto** (default): photos already close to the screen's shape fill it
+  (only a sliver is cropped); the rest are shown whole over a blurred,
+  darkened copy of themselves, instead of black bars.
+- **Blurred background**: always the whole photo, never black bars.
+- **Fill the screen**: always edge to edge, cropping the top and bottom
+  (or most of a portrait photo).
+- **Fit**: the whole photo with black bars.
+
 ## Pointer and terminal
 
 - **Show mouse pointer** (Settings, settings page): off by default, so no
