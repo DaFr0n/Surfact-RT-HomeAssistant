@@ -42,7 +42,7 @@ photo screensaver, night screen-off and menu work as before.
 1. **On the server**, run [jlesage/firefox](https://github.com/jlesage/docker-firefox)
    (Unraid: Apps → "Firefox" by Djoss) with:
    - `DISPLAY_WIDTH` / `DISPLAY_HEIGHT`: the tablet's screen, e.g. `1366` / `768`
-   - `FF_OPEN_URL`: your panel dashboard, e.g. `http://192.168.4.190:8123/my-panel/0`
+   - `FF_OPEN_URL`: your panel dashboard, e.g. `http://192.168.1.20:8123/my-panel/0`
    - `FF_KIOSK`: `1` (after you've logged in once), to hide the browser bars
    - `VNC_PASSWORD`: a password (add it as a variable if the template lacks it)
    - `FF_PREF_SMOOTHSCROLL` = `general.smoothScroll=false` and
@@ -54,7 +54,7 @@ photo screensaver, night screen-off and menu work as before.
    and log in to Home Assistant there, ticking *Keep me logged in*.
 3. **On the panel**, in Settings or on the settings page: *Home Assistant is
    drawn by* → **a server (VNC)**, the server's VNC address (e.g.
-   `192.168.4.10:7914`) and the VNC password.
+   `192.168.1.10:7914`) and the VNC password.
 
 The panel reconnects by itself if the server or Wi-Fi goes away. In this mode
 the tablet doesn't load a web engine at all. Dragging to scroll may select
@@ -149,7 +149,7 @@ restart, so a bad setting can never stop the tablet booting). It uses the
 
 The panel also serves its settings as a web page on your network. The
 address and PIN are shown in the panel's menu and Settings screen, for
-example `http://192.168.4.50:8780`. Log in as user `panel` with the PIN as
+example `http://192.168.1.50:8780`. Log in as user `panel` with the PIN as
 the password. The page can change every setting, and has buttons to reload
 Home Assistant, show the photos and refresh them. The Immich API key is never
 shown; leave its field empty to keep the current one.

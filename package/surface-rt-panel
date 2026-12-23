@@ -89,7 +89,7 @@ DEFAULTS = {
     "night_off": "23:00",
     "night_on": "07:00",
     "ha_source": "vnc",    # vnc: show a server's browser; web: draw Home Assistant here
-    "vnc_server": "",      # e.g. 192.168.4.10:7914 (a browser container's VNC port)
+    "vnc_server": "",      # e.g. 192.168.1.10:7914 (a browser container's VNC port)
     "vnc_password": "",
     "show_pointer": "no",  # touch panel: hide the mouse pointer while the panel runs
     "terminal": "no",      # a Terminal item in the menu (needs a keyboard)
@@ -1119,7 +1119,7 @@ class Settings(Gtk.Window):
             ["a server (VNC): fastest", "this tablet (its own web view)"]))
         self.source.set_selected(0 if cfg.get("ha_source") == "vnc" else 1)
         self.vnc_server = add("Server's VNC address", entry("vnc_server",
-                              placeholder_text="e.g. 192.168.4.10:7914"))
+                              placeholder_text="e.g. 192.168.1.10:7914"))
         self.vnc_pw = add("VNC password", Gtk.Entry(visibility=False,
                           placeholder_text="unchanged" if cfg.get("vnc_password") else "none"))
         self.ha = add("Home Assistant address (tablet mode)", entry("ha_url"))
@@ -1270,7 +1270,7 @@ def local_ip():
 
 WEB_FIELDS = [  # key, label, kind
     ("ha_source", "Home Assistant is drawn by", "source"),
-    ("vnc_server", "Server's VNC address (server mode), e.g. 192.168.4.10:7914", "text"),
+    ("vnc_server", "Server's VNC address (server mode), e.g. 192.168.1.10:7914", "text"),
     ("vnc_password", "VNC password (leave empty to keep the current one)", "secret"),
     ("ha_url", "Home Assistant address (tablet mode)", "text"),
     ("immich_url", "Immich address", "text"),
