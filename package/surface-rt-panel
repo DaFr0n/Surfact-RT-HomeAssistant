@@ -938,9 +938,20 @@ class Panel(Gtk.ApplicationWindow):
         if self.photo_i >= len(self.photos):
             random.shuffle(self.photos)
             self.photo_i = 0
-        w, h = max(self.get_width(), 640), max(self.get_height(), 480)
+        w, h = self.screen_size()
         threading.Thread(target=self._decode, args=(path, w, h), daemon=True).start()
         return True
+
+    def screen_size(self):
+        """The screen's size: photos are made for it. (Not the window's: in
+        server mode the window is hidden until the photos show, and an unshown
+        window has no size yet.)"""
+        mons = Gdk.Display.get_default().get_monitors()
+        if mons.get_n_items():
+            g = mons.get_item(0).get_geometry()
+            if g.width > 0 and g.height > 0:
+                return g.width, g.height
+        return max(self.get_width(), 1366), max(self.get_height(), 768)
 
     def _decode(self, path, w, h):
         try:
@@ -1077,7 +1088,7 @@ class Panel(Gtk.ApplicationWindow):
         """A full-screen terminal, logged in as this user; 'exit' closes it."""
         if self.terminal_pid:
             return
-        w, h = max(self.get_width(), 800), max(self.get_height(), 600)
+        w, h = self.screen_size()
         cols, rows = w // 8, h // 17  # DejaVu Sans Mono at size 11
         args = ["xterm", "-ls", "-fa", "DejaVu Sans Mono", "-fs", "11", "-bg", "black",
                 "-fg", "white", "-geometry", "%dx%d+0+0" % (cols, rows), "-title", "Panel terminal"]
