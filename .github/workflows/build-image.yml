@@ -1,0 +1,222 @@
+name: Build panel image
+
+# Builds a flashable Home Assistant panel image for the Surface RT: Nura's
+# console base, the kernel and fixes from Surface-RT-Nura, and the panel
+# package from this repo. Publish a tested one with "Release panel image".
+
+on:
+  workflow_dispatch:
+    inputs:
+      nura_ref:
+        description: "Surface-RT-Nura branch, tag or commit to take the kernel and fixes from"
+        default: main
+      pmaports_ref:
+        description: "pmaports branch: auto (newest stable), main (edge) or e.g. v26.12"
+        default: auto
+
+concurrency:
+  group: build-panel-image
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      NURA_REF: ${{ inputs.nura_ref || 'main' }}
+      PMAPORTS_REF: ${{ inputs.pmaports_ref || 'auto' }}
+      # the public default: panel-setup.txt sets a new one at first boot
+      PASSWORD: "147147"
+      DEVICE: microsoft-surface-rt
+      LOCAL_PKGS: surface-rt-tweaks surface-rt-panel
+    defaults:
+      run:
+        working-directory: nura
+    steps:
+      - name: Get the panel
+        uses: actions/checkout@v4
+        with:
+          path: panel
+
+      - name: Get Surface-RT-Nura (kernel, fixes and build scripts)
+        uses: actions/checkout@v4
+        with:
+          repository: DaFr0n/Surface-RT-Nura
+          ref: ${{ env.NURA_REF }}
+          path: nura
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git openssl xz-utils python3-pip
+          pip install --user --break-system-packages b4
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Get pmbootstrap and pmaports
+        run: |
+          git clone --depth 1 https://gitlab.nura.eco/nura/pmbootstrap.git ~/pmbootstrap
+          ref=$PMAPORTS_REF
+          if [ "$ref" = auto ]; then
+            # a wall panel should be boring: the newest stable release branch
+            ref=$(git ls-remote --heads https://gitlab.nura.eco/nura/pmaports.git 'v[0-9]*.[0-9]*' |
+              sed 's|.*refs/heads/||' | sort -V | tail -1)
+            [ -n "$ref" ] || ref=main
+          fi
+          echo "pmaports branch: $ref"
+          git clone --depth 1 -b "$ref" https://gitlab.nura.eco/nura/pmaports.git ~/pmaports
+          # pmbootstrap reads the list of channels from origin/main, even when
+          # building from a stable branch
+          [ "$ref" = main ] || git -C ~/pmaports fetch -q --depth 1 origin main:refs/remotes/origin/main
+          echo "PMAPORTS_BRANCH=$ref" >> "$GITHUB_ENV"
+          sudo ln -sf ~/pmbootstrap/pmbootstrap.py /usr/local/bin/pmbootstrap
+          git -C ~/pmaports log -1 --format='pmaports %h %s'
+
+      - name: Fetch kernel patches
+        run: scripts/fetch-patches.sh
+
+      - name: Add the panel package
+        run: |
+          cp -r ../panel/package packages/surface-rt-panel
+          git -C ../panel log -1 --format='panel %h %s'
+          git log -1 --format='Surface-RT-Nura %h %s'
+
+      - name: Apply Surface RT changes to pmaports
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: scripts/apply.sh ~/pmaports
+
+      - name: Set up pmbootstrap
+        run: |
+          # pmbootstrap init asks: work path, pmaports path, channel. On a stable
+          # branch, answer the channel with the one that uses that branch
+          # (Nura is systemd-based: prefer its systemd-vNN.NN channel)
+          ch=""
+          if [ "${PMAPORTS_BRANCH:-main}" != main ]; then
+            ch=$(git -C ~/pmaports show origin/main:channels.cfg 2>/dev/null |
+              awk -v b="$PMAPORTS_BRANCH" '/^\[/{sec=$0; gsub(/[][ \t]/,"",sec)}
+                { k=$0; sub(/=.*/,"",k); gsub(/[ \t]/,"",k); v=$0; sub(/^[^=]*=/,"",v); gsub(/[ \t]/,"",v) }
+                k=="branch_pmaports" && v==b {print sec}' |
+              awk '/^systemd-/{print; f=1; exit} {first=first?first:$0} END{if(!f && first) print first}')
+            # pmbootstrap's own name for a Nura stable channel, if the list didn't say
+            [ -n "$ch" ] || ch="systemd-$PMAPORTS_BRANCH"
+            echo "pmbootstrap channel: ${ch:-(not found, using the default)}"
+          fi
+          { printf '\n\n%s\n' "$ch"; yes ''; } | pmbootstrap --aports ~/pmaports init
+          pmbootstrap --aports ~/pmaports config device "$DEVICE"
+          pmbootstrap --aports ~/pmaports config ui console
+          # Nura is systemd-based, and the Surface packages ship systemd units:
+          # say so, rather than rely on each channel's default
+          pmbootstrap --aports ~/pmaports config service_manager systemd
+          pmbootstrap --aports ~/pmaports config user user
+          pmbootstrap --aports ~/pmaports config jobs "$(nproc)"
+          pmbootstrap --aports ~/pmaports config ccache_size 2G
+          pmbootstrap --aports ~/pmaports config
+
+      # Keep the compiler cache between runs: every run starts on a fresh
+      # machine, so without this the kernel always compiles from scratch.
+      # The cache is archived as root so pmbootstrap's file owners survive.
+      # None of the cache steps can fail the build.
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ~/ccache.tar.zst
+          key: ccache-armv7-${{ github.run_id }}
+          restore-keys: ccache-armv7-
+
+      - name: Unpack compiler cache
+        continue-on-error: true
+        run: |
+          [ -f ~/ccache.tar.zst ] || { echo "no cache yet"; exit 0; }
+          W=$(pmbootstrap config work)
+          sudo tar -C "$W" --zstd -xpf ~/ccache.tar.zst
+          # Each run installs the compiler fresh into a new chroot and unpacks
+          # the kernel sources fresh, so ccache's defaults (compiler checked by
+          # mtime, include files rejected when newer than the build) never hit.
+          # Compare the compiler by content and allow new file times instead.
+          for d in "$W"/cache_ccache_*; do
+            printf '%s\n' 'compiler_check = content' \
+              'sloppiness = include_file_ctime,include_file_mtime,time_macros' |
+              sudo tee "$d/ccache.conf" >/dev/null
+            # count this run only, so the stats after the build mean something
+            sudo ccache -d "$d" -z >/dev/null || true
+          done
+          sudo du -sh "$W"/cache_ccache_* || true
+
+      - name: Update checksums
+        run: pmbootstrap --aports ~/pmaports checksum linux-postmarketos-grate $LOCAL_PKGS
+
+      - name: Build kernel and local packages
+        run: |
+          pmbootstrap --aports ~/pmaports -y build --arch armv7 \
+            linux-postmarketos-grate $LOCAL_PKGS
+
+      - name: Pack compiler cache
+        if: always()
+        continue-on-error: true
+        run: |
+          W=$(pmbootstrap config work)
+          dirs=$(cd "$W" && ls -d cache_ccache_* 2>/dev/null || true)
+          [ -n "$dirs" ] || { echo "no ccache directories"; exit 0; }
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache >/dev/null
+          for d in $dirs; do echo "### $d"; sudo ccache -d "$W/$d" -s || true; done
+          # shellcheck disable=SC2086
+          sudo tar -C "$W" --zstd -cpf ~/ccache.tar.zst $dirs
+          sudo chown "$(id -u)" ~/ccache.tar.zst; ls -lh ~/ccache.tar.zst
+
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ~/ccache.tar.zst
+          key: ccache-armv7-${{ github.run_id }}
+
+      - name: Build image
+        run: |
+          # surface-rt-panel-image is the panel's minimal system: Xorg, LightDM
+          # into the panel, network, Bluetooth
+          pmbootstrap --aports ~/pmaports -y install \
+            --password "$PASSWORD" --add "$(echo $LOCAL_PKGS | tr ' ' ','),surface-rt-panel-image"
+          pmbootstrap --aports ~/pmaports export ~/export
+
+      # The boot partition is typed as an EFI system partition, which Windows
+      # refuses to open. People edit panel-setup.txt there, so make it an
+      # ordinary FAT partition. It stays marked as bootable, for U-Boot.
+      # surface-rt-install-emmc gives the internal storage the EFI type again.
+      - name: Let Windows open the boot partition
+        run: scripts/windows-readable-boot.sh "$HOME/export/$DEVICE.img"
+
+      - name: Compress image
+        run: |
+          mkdir -p out
+          NAME="nura-surface-rt-ha-panel-$(date +%Y%m%d)"
+          sudo cat ~/export/"$DEVICE".img | xz -T0 -6 > "out/$NAME.img.xz"
+          cp patches/*.patch patches/local/*.patch out/ 2>/dev/null || true
+          sudo chown -R "$(id -u)" out
+          (cd out && sha256sum "$NAME.img.xz" > "$NAME.img.xz.sha256")
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nura-surface-rt-ha-panel
+          path: nura/out/
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload pmbootstrap log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pmbootstrap-log
+          path: ~/.local/var/pmbootstrap/log.txt
+          if-no-files-found: ignore
