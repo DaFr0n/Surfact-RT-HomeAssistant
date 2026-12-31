@@ -1,5 +1,19 @@
 # Home Assistant photo panel
 
+## ⬇ [Download the latest package](https://github.com/DaFr0n/Surfact-RT-HomeAssistant/releases/latest)
+
+**Adding it to a system you already run?** Download `surface-rt-panel-<version>.apk`
+(not the `-image` one), then follow
+[Install on an existing system](#install-on-an-existing-system).
+
+**Already have the panel on a Surface RT with Nura?** Update with
+`sudo surface-rt-update`.
+
+**Setting up a tablet just for this?** See
+[Fresh install: the panel image](#fresh-install-the-panel-image).
+
+---
+
 Turns an old tablet or laptop into a Home Assistant wall panel. When nobody
 has touched it for a while, it shows a slideshow of an Immich album; one touch
 goes straight back to Home Assistant.
@@ -64,8 +78,12 @@ tabs, avoids that.
 ## Fresh install: the panel image
 
 [Surface-RT-Nura](https://github.com/DaFr0n/Surface-RT-Nura) builds a ready
-panel image (run its "Build image" workflow with UI **ha-panel**). After
-flashing it to a USB stick, the stick's boot partition (readable from any
+panel image: fork that repo, then in your fork open **Actions**, enable
+workflows and run **Build Surface RT image** with UI **ha-panel**. (GitHub only
+shows *Run workflow* to people who can write to a repo.) The Surface needs
+Secure Boot turned off first: see that repo's
+[INSTALL.md](https://github.com/DaFr0n/Surface-RT-Nura/blob/main/INSTALL.md).
+After flashing it to a USB stick, the stick's boot partition (readable from any
 PC) holds `panel-setup.example.txt`:
 
 1. Copy it to `panel-setup.txt` on the same partition and fill it in: Wi-Fi
@@ -79,9 +97,13 @@ PC) holds `panel-setup.example.txt`:
 
 ## Install on an existing system
 
-Download the `.apk` from the [latest release](../../releases/latest), then:
+Download `surface-rt-panel-<version>.apk` from the
+[latest release](../../releases/latest), then:
 
-    sudo apk add --allow-untrusted surface-rt-panel-*.apk
+    sudo apk add --allow-untrusted ./surface-rt-panel-[0-9]*.apk
+
+Leave out `surface-rt-panel-image-<version>.apk`: it is the minimal system for
+the panel image, and changes how the device starts.
 
 Restart once, so the start-at-boot switch can set itself up. Then open
 **Home Assistant Panel** from the application menu.
