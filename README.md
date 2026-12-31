@@ -1,16 +1,18 @@
 # Home Assistant photo panel
 
-## ⬇ [Download the latest package](https://github.com/DaFr0n/Surfact-RT-HomeAssistant/releases/latest)
+## ⬇ [Download the Surface RT panel image](https://github.com/DaFr0n/Surfact-RT-HomeAssistant/releases/latest/download/nura-surface-rt-ha-panel.img.xz)
 
-**Adding it to a system you already run?** Download `surface-rt-panel-<version>.apk`
-(not the `-image` one), then follow
-[Install on an existing system](#install-on-an-existing-system).
+**New here?** Download it, then follow
+[Fresh install](#fresh-install-the-panel-image).
+([Checksum](https://github.com/DaFr0n/Surfact-RT-HomeAssistant/releases/latest/download/nura-surface-rt-ha-panel.img.xz.sha256) ·
+[latest release](https://github.com/DaFr0n/Surfact-RT-HomeAssistant/releases/latest))
 
 **Already have the panel on a Surface RT with Nura?** Update with
 `sudo surface-rt-update`.
 
-**Setting up a tablet just for this?** See
-[Fresh install: the panel image](#fresh-install-the-panel-image).
+**Adding it to another system?** Download `surface-rt-panel-<version>.apk` (not
+the `-image` one) from the [latest release](https://github.com/DaFr0n/Surfact-RT-HomeAssistant/releases/latest), then follow
+[Install on an existing system](#install-on-an-existing-system).
 
 ---
 
@@ -82,15 +84,14 @@ from [Surface-RT-Nura](https://github.com/DaFr0n/Surface-RT-Nura), and this
 panel. The Surface needs Secure Boot turned off first: see that repo's
 [INSTALL.md](https://github.com/DaFr0n/Surface-RT-Nura/blob/main/INSTALL.md).
 
-Download the newest **Panel image** from the
-[Releases page](https://github.com/DaFr0n/Surfact-RT-HomeAssistant/releases)
+[Download the image](https://github.com/DaFr0n/Surfact-RT-HomeAssistant/releases/latest/download/nura-surface-rt-ha-panel.img.xz)
 and write the `.img.xz` to a USB stick with
 [balenaEtcher](https://etcher.balena.io). The stick's boot partition (readable
 from any PC) then holds `panel-setup.example.txt`. If Windows offers to format
 the other partition, click **Cancel**.
 
 To build it yourself, fork this repo, enable workflows under **Actions**, and
-run **Build panel image**.
+run **Build package and image**.
 
 1. Copy it to `panel-setup.txt` on the same partition and fill it in: Wi-Fi
    name and password, timezone, a new login password, the server's VNC address
